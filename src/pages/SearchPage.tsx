@@ -20,6 +20,9 @@ import {
   Clock,
   X,
   CornerDownLeft,
+  ArrowUpDown,
+  ChevronDown,
+  LayoutGrid,
   MessageSquare,
   Smile,
   CalendarDays,
@@ -119,6 +122,20 @@ const BEST_MATCH_OPTION: SortConfig = {
   label: i18n.t('最佳匹配'),
   types: BEST_MATCH_TYPES,
 };
+
+/** 搜索分类：把 GitHub 没有的“分类”做成预设条件，选一个就把限定词拼进搜索词 */
+const CATEGORIES: Array<{ value: string; label: string; query: string }> = [
+  { value: 'all',        label: '全部分类',   query: '' },
+  { value: 'android',    label: '安卓应用',   query: 'topic:android' },
+  { value: 'androidlib', label: '安卓库',     query: 'topic:android-library' },
+  { value: 'kotlin',     label: 'Kotlin',     query: 'language:kotlin' },
+  { value: 'web',        label: '前端网页',   query: 'topic:frontend' },
+  { value: 'ai',         label: 'AI 大模型',  query: 'topic:llm' },
+  { value: 'cli',        label: '命令行工具', query: 'topic:cli' },
+  { value: 'desktop',    label: '桌面软件',   query: 'topic:desktop' },
+  { value: 'game',       label: '游戏',       query: 'topic:game' },
+  { value: 'python',     label: 'Python',     query: 'language:python' },
+];
 
 /** 按搜索类型划分的排序项，顺序与 GitHub 官网各 Tab 的下拉一致 */
 const SORT_OPTIONS_BY_TYPE: Record<SearchType, SortConfig[]> = {
@@ -399,6 +416,9 @@ export default function SearchPage() {
   const sortOption  = sortByType[searchType];
   const sortOptions = sortOptionsFor(searchType);
 
+  // 分类（仅对“仓库”搜索生效）
+  const [category, setCategory] = useState<string>('all');
+
   const totalPages = Math.min(Math.ceil(totalCount / PER_PAGE), MAX_RESULTS / PER_PAGE);
 
   const handleSearch = useCallback(async (
@@ -408,8 +428,12 @@ export default function SearchPage() {
     sort: SortOption = sortOption,
     force = false,
   ) => {
-    if (!searchQuery.trim()) return;
-    const cacheKey = `search:${type}:${normalizeSort(type, sort)}:${page}:${searchQuery.trim()}`;
+    const catQuery = type === 'repositories'
+      ? (CATEGORIES.find((c) => c.value === category)?.query ?? '')
+      : '';
+    const finalQuery = [searchQuery.trim(), catQuery].filter(Boolean).join(' ');
+    if (!finalQuery) return;
+    const cacheKey = `search:${type}:${normalizeSort(type, sort)}:${page}:${finalQuery}`;
     // 返回 / 切 Tab 回到搜索页时命中缓存：直接回填，不发请求、不出骨架屏、不重置滚动
     if (!force) {
       const cached = pageCache.get<SearchSnapshot>(cacheKey);
@@ -430,7 +454,7 @@ export default function SearchPage() {
     setSearched(true);
     setShowHistory(false);
     // 保存历史记录
-    saveHistory(searchQuery.trim());
+    saveHistory(finalQuery);
     setHistory(loadHistory());
     try {
       // 按当前搜索类型取排序配置，注入到对应类型的 GitHub Search API
@@ -442,7 +466,7 @@ export default function SearchPage() {
       let snapshot: SearchSnapshot;
 
       if (type === 'repositories') {
-        const result = await searchRepositories(searchQuery, {
+        const result = await searchRepositories(finalQuery, {
           per_page: PER_PAGE,
           page,
           ...(sortParam
@@ -451,7 +475,7 @@ export default function SearchPage() {
         });
         snapshot = { repos: result.items, issues: [], users: [], codeResults: [], totalCount: result.total_count, page };
       } else if (type === 'issues') {
-        const result = await searchIssues(searchQuery, {
+        const result = await searchIssues(finalQuery, {
           per_page: PER_PAGE,
           page,
           ...(sortParam
@@ -460,14 +484,14 @@ export default function SearchPage() {
         });
         snapshot = { repos: [], issues: result.items, users: [], codeResults: [], totalCount: result.total_count, page };
       } else if (type === 'code') {
-        const result = await searchCode(searchQuery, {
+        const result = await searchCode(finalQuery, {
           per_page: PER_PAGE,
           page,
           ...(sortParam ? { sort: sortParam as 'indexed', order: orderParam } : {}),
         });
         snapshot = { repos: [], issues: [], users: [], codeResults: result.items, totalCount: result.total_count, page };
       } else {
-        const result = await searchUsers(searchQuery, {
+        const result = await searchUsers(finalQuery, {
           per_page: PER_PAGE,
           page,
           ...(sortParam
@@ -493,7 +517,7 @@ export default function SearchPage() {
     } finally {
       setLoading(false);
     }
-  }, [setSearchParams, sortOption]);
+  }, [setSearchParams, sortOption, category]);
 
   // 首次挂载：如果 URL 中已有搜索参数则自动恢复搜索结果
   const didInit = useRef(false);
@@ -570,6 +594,22 @@ export default function SearchPage() {
     }
   };
 
+  /** 切换分类：已有关键词或已经搜过时立刻重搜；切回“全部分类”且无关键词则清空结果 */
+  const handleCategoryChange = (value: string) => {
+    setCategory(value);
+    const nextQualifier = CATEGORIES.find((c) => c.value === value)?.query ?? '';
+    if (!query.trim() && !nextQualifier) {
+      setSearched(false);
+      setRepos([]);
+      setIssues([]);
+      setUsers([]);
+      setCodeResults([]);
+      setTotalCount(0);
+      return;
+    }
+    handleSearch(query, searchType, 1, sortOption, true);
+  };
+
   // 仅保留 handleSortChange，循环切换已由下拉菜单替代
 
   const handleClearHistory = () => {
@@ -580,7 +620,7 @@ export default function SearchPage() {
 
   const TABS: Array<{ type: SearchType; label: string; icon: typeof BookOpen }> = [
     { type: 'repositories', label: i18n.t('仓库'), icon: BookOpen },
-    { type: 'issues', label: '问题与合并请求', icon: AlertCircle },
+    { type: 'issues', label: '合并', icon: AlertCircle },
     { type: 'users', label: i18n.t('用户'), icon: Users },
     { type: 'code', label: i18n.t('代码'), icon: Code2 },
   ];
@@ -740,29 +780,78 @@ export default function SearchPage() {
           ))}
         </div>
 
-        {/* 排序方式：以标签形式常驻显示，点一下即可切换并重新搜索 */}
-        {sortOptions.length > 1 && (
-          <div className="flex items-center gap-2 overflow-x-auto scrollbar-none pb-1">
-            <span className="shrink-0 text-xs text-muted-foreground">{i18n.t('排序')}</span>
-            {sortOptions.map((opt) => {
-              const { icon: OptIcon } = SORT_ICONS[opt.value];
-              return (
-                <button
-                  key={opt.value}
-                  type="button"
-                  onClick={() => handleSortChange(opt.value)}
-                  className={cn(
-                    'shrink-0 flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs transition-colors',
-                    sortOption === opt.value
-                      ? 'border-primary bg-primary/10 text-primary font-medium'
-                      : 'border-border text-muted-foreground hover:text-foreground hover:bg-secondary/60'
-                  )}
-                >
-                  <OptIcon className="w-3 h-3" />
-                  {opt.label}
-                </button>
-              );
-            })}
+        {/* 分类 + 排序：都是下拉，点开竖排列表，选中即收起 */}
+        {(searchType === 'repositories' || sortOptions.length > 1) && (
+          <div className="flex items-center gap-2 pb-1 overflow-x-auto scrollbar-none">
+            {searchType === 'repositories' && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <button
+                    type="button"
+                    aria-label={`${i18n.t('分类')}：${CATEGORIES.find((c) => c.value === category)?.label ?? ''}`}
+                    className="flex shrink-0 items-center gap-1.5 rounded-full border border-border px-3 py-1 text-xs transition-colors hover:bg-secondary/60"
+                  >
+                    <LayoutGrid className="w-3 h-3 text-muted-foreground" />
+                    <span className="text-muted-foreground">{i18n.t('分类')}</span>
+                    <span className="font-medium text-foreground">
+                      {CATEGORIES.find((c) => c.value === category)?.label ?? '全部分类'}
+                    </span>
+                    <ChevronDown className="w-3 h-3 text-muted-foreground" />
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" className="w-40 bg-popover border-border">
+                  {CATEGORIES.map((c) => (
+                    <DropdownMenuItem
+                      key={c.value}
+                      className={cn(
+                        'cursor-pointer text-sm',
+                        category === c.value ? 'text-primary font-medium' : 'text-foreground'
+                      )}
+                      onClick={() => handleCategoryChange(c.value)}
+                    >
+                      {c.label}
+                      {category === c.value && <span className="ml-auto text-primary text-xs">✓</span>}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
+
+            {sortOptions.length > 1 && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <button
+                    type="button"
+                    aria-label={`${i18n.t('排序')}：${findSortOption(sortOption)?.label ?? ''}`}
+                    className="flex shrink-0 items-center gap-1.5 rounded-full border border-border px-3 py-1 text-xs transition-colors hover:bg-secondary/60"
+                  >
+                    <ArrowUpDown className="w-3 h-3 text-muted-foreground" />
+                    <span className="text-muted-foreground">{i18n.t('排序')}</span>
+                    <span className="font-medium text-foreground">{findSortOption(sortOption)?.label ?? ''}</span>
+                    <ChevronDown className="w-3 h-3 text-muted-foreground" />
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" className="w-44 bg-popover border-border">
+                  {sortOptions.map((opt) => {
+                    const { icon: OptIcon } = SORT_ICONS[opt.value];
+                    return (
+                      <DropdownMenuItem
+                        key={opt.value}
+                        className={cn(
+                          'cursor-pointer text-sm gap-2',
+                          sortOption === opt.value ? 'text-primary font-medium' : 'text-foreground'
+                        )}
+                        onClick={() => handleSortChange(opt.value)}
+                      >
+                        <OptIcon className="w-3.5 h-3.5 shrink-0" />
+                        {opt.label}
+                        {sortOption === opt.value && <span className="ml-auto text-primary text-xs">✓</span>}
+                      </DropdownMenuItem>
+                    );
+                  })}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
           </div>
         )}
       </div>
