@@ -1,6 +1,7 @@
-# 手动构建 Android APK
-# Actions → 构建 APK → Run workflow，跑完在该次运行页底部 Artifact 下载
-# 没配 RELEASE_* Secrets 时自动生成临时签名，APK 可直接安装
+# 手动构建 Android APK（可选：构建时临时打补丁，不改仓库、不需要写权限）
+# Actions → 构建 APK → Run workflow
+#   patch_path 留空 = 按仓库当前代码构建
+#   patch_path 填路径（.patch / .diff，或含补丁的 .zip）= 先打补丁再构建
 name: 构建 APK
 
 on:
@@ -8,6 +9,10 @@ on:
     inputs:
       version_name:
         description: '可选：自定义版本名（留空用 1.0.<构建序号>）'
+        required: false
+        default: ''
+      patch_path:
+        description: '可选：补丁或压缩包路径，例如 GitHubM_删AI_搜索排序.zip'
         required: false
         default: ''
 
@@ -24,6 +29,53 @@ jobs:
       - name: 检出代码
         uses: actions/checkout@v4
 
+      - name: 应用补丁（可选）
+        env:
+          INPUT_PATH: ${{ inputs.patch_path }}
+        run: |
+          set -euo pipefail
+          if [ -z "${INPUT_PATH:-}" ]; then
+            echo "未填 patch_path，按仓库当前代码构建"
+            exit 0
+          fi
+          if [ ! -f "$INPUT_PATH" ]; then
+            echo "::error::仓库里找不到这个文件：$INPUT_PATH"
+            ls -1 | head -40
+            exit 1
+          fi
+          FILE=""
+          case "$INPUT_PATH" in
+            *.zip|*.ZIP)
+              rm -rf /tmp/pd && mkdir -p /tmp/pd
+              unzip -o -q "$INPUT_PATH" -d /tmp/pd
+              FILE=$(find /tmp/pd -type f \( -name '*.patch' -o -name '*.diff' \) | head -n 1 || true)
+              ;;
+            *)
+              FILE="$INPUT_PATH"
+              ;;
+          esac
+          if [ -z "$FILE" ] || [ ! -f "$FILE" ]; then
+            echo "::error::压缩包里没找到 .patch / .diff 文件"
+            find /tmp/pd -maxdepth 3 -type f 2>/dev/null | head -20 || true
+            exit 1
+          fi
+          echo "使用补丁：$FILE（$(wc -c < "$FILE") 字节）"
+          git apply --check --verbose "$FILE"
+          git apply --verbose "$FILE"
+          echo "补丁已应用，仅本次构建生效，不会提交到仓库"
+
+      - name: 计算版本号
+        id: v
+        run: |
+          set -euo pipefail
+          echo "code=$(date +%s)" >> "$GITHUB_OUTPUT"
+          CUSTOM='${{ inputs.version_name }}'
+          if [ -n "$CUSTOM" ]; then
+            echo "name=$CUSTOM" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=1.0.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: 安装 pnpm
         uses: pnpm/action-setup@v4
         with:
@@ -39,6 +91,8 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: 构建前端
+        env:
+          VITE_APP_VERSION: ${{ steps.v.outputs.name }}
         run: pnpm build
 
       - name: 拷贝 dist 到 Android assets
@@ -67,18 +121,6 @@ jobs:
 
       - name: 写入 local.properties
         run: echo "sdk.dir=$ANDROID_HOME" > android/local.properties
-
-      - name: 计算版本号
-        id: v
-        run: |
-          set -euo pipefail
-          echo "code=$(date +%s)" >> "$GITHUB_OUTPUT"
-          CUSTOM='${{ inputs.version_name }}'
-          if [ -n "$CUSTOM" ]; then
-            echo "name=$CUSTOM" >> "$GITHUB_OUTPUT"
-          else
-            echo "name=1.0.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
-          fi
 
       - name: 准备签名
         id: ks
