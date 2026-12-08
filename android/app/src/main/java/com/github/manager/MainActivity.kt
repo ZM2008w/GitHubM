@@ -603,7 +603,7 @@ class MainActivity : AppCompatActivity() {
      * 避免“配了失效 token 就永远查不到更新”。
      */
     private fun fetchLatestRelease(token: String): Pair<Int, String> {
-        val url = "https://api.github.com/repos/qq5855144/GitHubM/releases/latest"
+        val url = "https://api.github.com/repos/ZM2008w/GitHubM/releases/latest"
 
         fun request(withToken: String?): Pair<Int, String> {
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {

@@ -124,10 +124,10 @@ const BEST_MATCH_OPTION: SortConfig = {
 const SORT_OPTIONS_BY_TYPE: Record<SearchType, SortConfig[]> = {
   repositories: [
     BEST_MATCH_OPTION,
-    { value: 'stars',       label: i18n.t('Stars 最多'),       apiSort: 'stars',              apiOrder: 'desc', types: ['repositories'] },
-    { value: 'forks',       label: i18n.t('Forks 最多'),       apiSort: 'forks',              apiOrder: 'desc', types: ['repositories'] },
+    { value: 'stars',       label: i18n.t('星标最多'),       apiSort: 'stars',              apiOrder: 'desc', types: ['repositories'] },
+    { value: 'forks',       label: i18n.t('复刻最多'),       apiSort: 'forks',              apiOrder: 'desc', types: ['repositories'] },
     { value: 'updated',     label: i18n.t('最近更新'),         apiSort: 'updated',            apiOrder: 'desc', types: ['repositories'] },
-    { value: 'help-wanted', label: i18n.t('Help Wanted 最多'), apiSort: 'help-wanted-issues', apiOrder: 'desc', types: ['repositories'] },
+    { value: 'help-wanted', label: i18n.t('求助最多'), apiSort: 'help-wanted-issues', apiOrder: 'desc', types: ['repositories'] },
   ],
   issues: [
     BEST_MATCH_OPTION,
@@ -580,7 +580,7 @@ export default function SearchPage() {
 
   const TABS: Array<{ type: SearchType; label: string; icon: typeof BookOpen }> = [
     { type: 'repositories', label: i18n.t('仓库'), icon: BookOpen },
-    { type: 'issues', label: 'Issues & PRs', icon: AlertCircle },
+    { type: 'issues', label: '问题与合并请求', icon: AlertCircle },
     { type: 'users', label: i18n.t('用户'), icon: Users },
     { type: 'code', label: i18n.t('代码'), icon: Code2 },
   ];
