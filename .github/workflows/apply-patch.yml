@@ -1,0 +1,60 @@
+# 一键打补丁：把补丁文件放到仓库后，手动跑这个 workflow，它会自动应用并提交
+# 前置：Settings → Actions → General → Workflow permissions 选 "Read and write permissions"
+name: 应用补丁
+
+on:
+  workflow_dispatch:
+    inputs:
+      patch_path:
+        description: '补丁文件在仓库里的路径'
+        required: true
+        default: 'patch/源码改动.patch'
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    name: 应用补丁并提交
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 确认补丁存在
+        env:
+          PATCH_PATH: ${{ inputs.patch_path }}
+        run: |
+          set -euo pipefail
+          if [ ! -f "$PATCH_PATH" ]; then
+            echo "::error::找不到补丁文件：$PATCH_PATH"
+            ls -R patch 2>/dev/null || true
+            exit 1
+          fi
+          echo "补丁大小：$(wc -c < "$PATCH_PATH") 字节"
+
+      - name: 试打补丁（不落盘）
+        env:
+          PATCH_PATH: ${{ inputs.patch_path }}
+        run: git apply --check --verbose "$PATCH_PATH"
+
+      - name: 应用补丁
+        env:
+          PATCH_PATH: ${{ inputs.patch_path }}
+        run: git apply --verbose "$PATCH_PATH"
+
+      - name: 提交并推送
+        env:
+          PATCH_PATH: ${{ inputs.patch_path }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git diff --cached --stat
+          git commit -m "应用补丁：$(basename "$PATCH_PATH")"
+          git push origin HEAD
