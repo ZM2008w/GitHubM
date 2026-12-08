@@ -1,4 +1,5 @@
-# 一键打补丁：把补丁文件放到仓库后，手动跑这个 workflow，它会自动应用并提交
+# 一键打补丁：手动跑本 workflow，自动应用补丁并提交
+# 输入既可以是 .patch / .diff 文件，也可以是包含补丁的 .zip 压缩包（自动解压找补丁）
 # 前置：Settings → Actions → General → Workflow permissions 选 "Read and write permissions"
 name: 应用补丁
 
@@ -6,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       patch_path:
-        description: '补丁文件在仓库里的路径'
+        description: '补丁文件或压缩包在仓库里的路径'
         required: true
         default: 'patch/源码改动.patch'
 
@@ -25,36 +26,55 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: 确认补丁存在
+      - name: 定位补丁
+        id: locate
         env:
-          PATCH_PATH: ${{ inputs.patch_path }}
+          INPUT_PATH: ${{ inputs.patch_path }}
         run: |
           set -euo pipefail
-          if [ ! -f "$PATCH_PATH" ]; then
-            echo "::error::找不到补丁文件：$PATCH_PATH"
+          if [ ! -f "$INPUT_PATH" ]; then
+            echo "::error::仓库里找不到这个文件：$INPUT_PATH"
             ls -R patch 2>/dev/null || true
             exit 1
           fi
-          echo "补丁大小：$(wc -c < "$PATCH_PATH") 字节"
+          FILE=""
+          case "$INPUT_PATH" in
+            *.zip|*.ZIP)
+              rm -rf /tmp/pd && mkdir -p /tmp/pd
+              unzip -o -q "$INPUT_PATH" -d /tmp/pd
+              FILE=$(find /tmp/pd -type f \( -name '*.patch' -o -name '*.diff' \) | head -n 1 || true)
+              ;;
+            *)
+              FILE="$INPUT_PATH"
+              ;;
+          esac
+          if [ -z "$FILE" ] || [ ! -f "$FILE" ]; then
+            echo "::error::压缩包里没找到 .patch / .diff 文件"
+            find /tmp/pd -maxdepth 3 -type f 2>/dev/null | head -20 || true
+            exit 1
+          fi
+          echo "找到补丁：$FILE（$(wc -c < "$FILE") 字节）"
+          echo "file=$FILE" >> "$GITHUB_OUTPUT"
 
       - name: 试打补丁（不落盘）
         env:
-          PATCH_PATH: ${{ inputs.patch_path }}
-        run: git apply --check --verbose "$PATCH_PATH"
+          PATCH_FILE: ${{ steps.locate.outputs.file }}
+        run: git apply --check --verbose "$PATCH_FILE"
 
       - name: 应用补丁
         env:
-          PATCH_PATH: ${{ inputs.patch_path }}
-        run: git apply --verbose "$PATCH_PATH"
+          PATCH_FILE: ${{ steps.locate.outputs.file }}
+        run: git apply --verbose "$PATCH_FILE"
 
       - name: 提交并推送
         env:
-          PATCH_PATH: ${{ inputs.patch_path }}
+          PATCH_FILE: ${{ steps.locate.outputs.file }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
-          git diff --cached --stat
-          git commit -m "应用补丁：$(basename "$PATCH_PATH")"
+          echo "== 本次变更 =="
+          git diff --cached --name-status
+          git commit -m "应用补丁：$(basename "$PATCH_FILE")"
           git push origin HEAD
