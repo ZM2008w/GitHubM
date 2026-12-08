@@ -1,7 +1,7 @@
 // 全部功能页 —— 功能导航总览（功能地图）
 //
 // 背景：PC 端有侧边栏可直达所有功能；Android 端原生底部导航仅有 5 个 Tab
-//（首页/仓库/AI/搜索/我的），其余约 28 个功能页此前无任何快捷入口。
+//（首页/仓库/搜索/我的），其余约 28 个功能页此前无任何快捷入口。
 // 本页作为"功能地图"，从顶部导航栏九宫格按钮进入，补齐移动端功能可达性。
 
 import { Link } from 'react-router-dom';
@@ -61,7 +61,6 @@ const globalFeatures: GlobalFeature[] = [
   { label: '账号管理', desc: '多账号切换', path: '/accounts', icon: Users },
   { label: '数据导出', desc: '导出仓库/Issue 数据', path: '/export', icon: Download },
   { label: 'GraphQL Playground', desc: 'GraphQL 调试台', path: '/graphql-playground', icon: Braces },
-  { label: 'AI 助手', desc: 'AI 任务规划与执行', path: '/ai-assistant', icon: Sparkles },
   { label: '设置', desc: '外观/账号/AI 配置', path: '/settings', icon: Settings },
 ];
 

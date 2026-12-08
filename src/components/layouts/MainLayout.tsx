@@ -99,8 +99,6 @@ const navItems: NavItem[] = [
   { label: i18n.t('账号管理'), path: '/accounts', icon: Users },
   { label: i18n.t('数据导出'), path: '/export', icon: Download },
   { label: 'GraphQL', path: '/graphql-playground', icon: Braces },
-  { label: i18n.t('AI 助手'), path: '/ai-assistant', icon: Sparkles },
-  { label: i18n.t('AI 设置'), path: '/ai-settings', icon: Settings },
   { label: '全部功能', path: '/more', icon: LayoutGrid },
 ];
 
@@ -114,7 +112,6 @@ const themeIcons: Record<ThemeMode, React.ComponentType<{ className?: string }>>
 const bottomTabs = [
   { label: i18n.t('首页'),  path: '/',             icon: Home },
   { label: i18n.t('仓库'),  path: '/repos',        icon: BookOpen },
-  { label: i18n.t('AI助手'), path: '/ai-assistant', icon: Sparkles },
   { label: i18n.t('搜索'),  path: '/search',       icon: Search },
   { label: i18n.t('我的'),  path: '/settings',     icon: User },
 ];

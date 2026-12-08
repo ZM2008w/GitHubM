@@ -8,7 +8,6 @@
 </p>
 
 <p align="center">
-  <a   href="https://github.com/qq5855144/GitHubM/actions/workflows/deploy.yml"><img src="https://github.com/qq5855144/GitHubM/actions/workflows/deploy.yml/badge.svg" alt="CI/CD"></a>
   <a href="https://githubm-web.pages.dev/"><img src="https://img.shields.io/badge/Cloudflare%20Pages-在线体验-F38020?logo=cloudflare" alt="Cloudflare Pages"></a>
   <a href="https://qq5855144.github.io/GitHubM/"><img src="https://img.shields.io/badge/GitHub%20Pages-在线体验-222?logo=github" alt="Pages"></a>
   <a href="https://github.com/qq5855144/GitHubM/releases"><img src="https://img.shields.io/github/v/release/qq5855144/GitHubM?label=Release&logo=android&color=blue" alt="Release"></a>
@@ -159,24 +158,6 @@ Agent：get_workflow_runs → get_run_jobs → get_job_logs
 - **后台保活**：Android 端通过 `AndroidBridge.startAgentTask` 启动前台服务，切换后台任务继续跑
 - **auto_review 规则**：硬编码密钥 / Token、TODO-FIXME 遗留、`await` 缺少 try-catch、`console.log` 残留、超长行（>120）、过长函数（>80 行）
 
-### 移动端网络适配：LLM Proxy（可选、自建）
-
-默认直连各模型官方接口，**API Key 不经过任何第三方服务器**。只有部分网络环境下遇到 CORS / DNS 问题时，才需要自行部署一个**无状态** Cloudflare Worker 代理（`cloudflare/llm-proxy`），然后在设置里显式填写代理地址：代理只转发请求与 SSE 流，不保存会话、不记录 API Key、不跑 Agent 循环，并对上游地址做白名单校验。
-
-```http
-POST /v1/chat/completions
-Authorization: Bearer <用户自己的模型 API Key>
-x-llm-provider: deepseek | openai | gemini | qwen | custom
-x-llm-upstream: https://...        # 仅 custom 使用
-```
-
-```bash
-cd cloudflare/llm-proxy
-npx wrangler deploy
-```
-
-详见 [`cloudflare/llm-proxy/README.md`](./cloudflare/llm-proxy/README.md)。
-
 ---
 
 ## 技术栈
@@ -225,17 +206,12 @@ npx wrangler deploy
 GitHubM/
 ├── .github/
 │   ├── workflows/
-│   │   ├── deploy.yml            # 构建 Web → 部署 Pages → 构建签名 APK → 发布 Release
-│   │   ├── pr-check.yml          # PR 质量门卡：Biome + 类型检查 + 单测 + 构建验证
-│   │   ├── android-test-apk.yml  # 仅上传测试 APK 供真机回归（不发 Release）
-│   │   ├── tauri-build.yml       # tag v* 触发，macOS/Windows/Linux 桌面包
-│   │   └── stale.yml             # Issue/PR 自动清理
+│   │   └── android-test-apk.yml  # 手动触发，构建 APK 并上传 Artifact
 │   └── ISSUE_TEMPLATE/ · CODEOWNERS · PULL_REQUEST_TEMPLATE.md
 ├── android/                      # Android WebView 壳工程
 │   ├── app/src/main/             # MainActivity.kt · assets(注入 dist) · res
 │   ├── app/build.gradle.kts      # 签名、混淆、CI 版本号注入
 │   └── generate-keystore.sh
-├── cloudflare/llm-proxy/         # 无状态 LLM 转发 Worker（可选）
 ├── src-tauri/                    # Tauri 2 桌面壳（Cargo.toml · tauri.conf.json · icons）
 ├── src/
 │   ├── components/
@@ -370,7 +346,7 @@ pnpm tauri dev
 pnpm tauri build
 ```
 
-推送到 `v*` tag 时，`tauri-build.yml` 自动产出 macOS（arm64 / x64）、Windows、Linux 安装包。
+桌面版需自己执行上面两条命令；自动打包的 `tauri-build.yml` 已移除。
 
 ### 兼容性
 
@@ -412,18 +388,15 @@ RELEASE_STORE_PASSWORD='...' RELEASE_KEY_PASSWORD='...' \
 ## CI/CD
 
 ```
-push main ──► build-web ──┬── deploy-pages ──► GitHub Pages
-                          └── build-apk   ──► Release APK → GitHub Release
-
-PR ────────► pr-check（Biome + tsgo + Vitest + 生产构建验证）
-PR ────────► android-test-apk（真机回归包，仅 Artifact）
-tag v* ────► tauri-build（三平台桌面安装包）
+Actions → 构建 Android APK → Run workflow
+    └─ pnpm install → pnpm build → 拷贝 dist 到 android/app/src/main/assets
+       → gradle assembleRelease → 上传 Artifact
 ```
 
-- `versionCode` 使用 **Unix 时间戳**，保证严格递增，避免测试包与正式包互相降级
-- `versionName` 为人类可读的 `1.0.<run_number>`
-- Pages 部署同组并发、自动取消旧任务；APK 构建不受影响
-- PR 依赖 `pnpm install --frozen-lockfile`，修改依赖后请务必提交 `pnpm-lock.yaml`
+- 产物：Artifact「github-manager-apk」中的 `github-manager-v1.0.<run_number>.apk`
+- `versionCode` 用 Unix 时间戳，严格递增，新包可直接覆盖安装
+- 没配 `RELEASE_*` Secrets 时自动生成临时签名，APK 照样能装
+- 其余 workflow（Pages 部署、PR 门卡、Tauri 桌面、stale、LLM 代理、统计 Worker）已删除
 
 ---
 
@@ -441,12 +414,6 @@ tag v* ────► tauri-build（三平台桌面安装包）
 <summary><b>Android APK 白屏</b></summary>
 
 绝大多数是构建配置被改动导致：`base` 必须为 `./`、HTML 中不能带 `crossorigin`、不能开启 `modulePreload`。若自行升级 Vite 版本，请回归验证这三项。
-</details>
-
-<details>
-<summary><b>AI 助手在手机上请求失败（CORS / 网络错误）</b></summary>
-
-应用默认直连模型官方接口。如果所在网络确实无法直连，可自行部署 `cloudflare/llm-proxy`，再在「设置 → AI 配置 → 模型代理」填写地址；不填写时不会走任何代理。
 </details>
 
 <details>

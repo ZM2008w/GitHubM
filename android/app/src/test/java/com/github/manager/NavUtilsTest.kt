@@ -9,7 +9,7 @@ import kotlin.test.assertNotEquals
  *
  * 覆盖场景：
  *  1. 精确路径匹配（根路径 "/"）
- *  2. 前缀路径匹配（/repos、/search、/ai-assistant、/settings）
+ *  2. 前缀路径匹配（/repos、/search、/settings）
  *  3. 子路径仍命中父前缀（/repos/owner/name → nav_repos）
  *  4. 未知路径 fallback 到 nav_home
  *  5. "/" 不误命中 "/repos" 等子路径（顺序敏感）
@@ -36,11 +36,6 @@ class NavUtilsTest {
     }
 
     @Test
-    fun `ai-assistant 精确路径命中 nav_ai`() {
-        assertEquals(R.id.nav_ai, NavUtils.resolveNavItemId("/ai-assistant"))
-    }
-
-    @Test
     fun `settings 精确路径命中 nav_settings`() {
         assertEquals(R.id.nav_settings, NavUtils.resolveNavItemId("/settings"))
     }
@@ -60,11 +55,6 @@ class NavUtilsTest {
     @Test
     fun `settings 子路径命中 nav_settings`() {
         assertEquals(R.id.nav_settings, NavUtils.resolveNavItemId("/settings/account"))
-    }
-
-    @Test
-    fun `ai-assistant 子路径命中 nav_ai`() {
-        assertEquals(R.id.nav_ai, NavUtils.resolveNavItemId("/ai-assistant/chat/123"))
     }
 
     // ── Fallback ─────────────────────────────────────────────────────

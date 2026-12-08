@@ -104,7 +104,6 @@ class MainActivity : AppCompatActivity() {
     private val navPathMap = linkedMapOf(
         "/repos"         to R.id.nav_repos,
         "/search"        to R.id.nav_search,
-        "/ai-assistant"  to R.id.nav_ai,
         "/settings"      to R.id.nav_settings,
         "/"              to R.id.nav_home,
     )
@@ -438,28 +437,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        /** AI 任务开始时启动前台保活服务，防止切到后台后被系统回收。 */
-        @JavascriptInterface
-        fun startAgentTask(title: String) {
-            runOnUiThread {
-                val text = title.ifBlank { "AI 助手正在执行任务" }
-                try {
-                    AgentForegroundService.start(this@MainActivity, text)
-                } catch (error: IllegalStateException) {
-                    android.util.Log.w("AgentService", "Foreground start unavailable", error)
-                } catch (error: SecurityException) {
-                    android.util.Log.w("AgentService", "Foreground service permission unavailable", error)
-                }
-            }
-        }
-
-        /** AI 任务完成、失败或取消时关闭保活服务。 */
-        @JavascriptInterface
-        fun stopAgentTask() {
-            runOnUiThread {
-                AgentForegroundService.stop(this@MainActivity)
-            }
-        }
 
         /**
          * 将 Actions Artifact 发布为 Release Asset。
@@ -1231,7 +1208,6 @@ class MainActivity : AppCompatActivity() {
             }
             chunkedDownloads.clear()
         }
-        AgentForegroundService.stop(this)
         // 用户主动退出（返回键/从最近任务划掉）时清除热启动时间，下次仍是完整冷启动
         if (isFinishing) {
             getSharedPreferences("gm_prefs", MODE_PRIVATE)

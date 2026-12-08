@@ -25,8 +25,6 @@ const TAB_PATHS = [
   '/accounts',
   '/export',
   '/graphql-playground',
-  '/ai-assistant',
-  '/ai-settings',
   '/more',
   '/settings',
 ];

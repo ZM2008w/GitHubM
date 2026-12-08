@@ -47,8 +47,6 @@ const UserProfilePage = lazy(() => import('./pages/UserProfilePage'));
 const RepoForksPage = lazy(() => import('./pages/RepoForksPage'));
 const StargazersPage = lazy(() => import('./pages/StargazersPage'));
 const PrDiffPage = lazy(() => import('./pages/PrDiffPage'));
-const AiAssistantV2Page = lazy(() => import('./pages/AiAssistantV2Page'));
-const AiSettingsPage = lazy(() => import('./pages/AiSettingsPage'));
 const MorePage = lazy(() => import('./pages/MorePage'));
 
 export interface RouteConfig {
@@ -78,12 +76,6 @@ function page(node: ReactNode): ReactNode {
 
 export function routeName(route: RouteConfig): string {
   return i18n.t(route.nameKey);
-}
-
-export const ASSISTANT_PATH = '/ai-assistant';
-
-export function assistantPage(visible: boolean, compactKeyboard: boolean) {
-  return page(<AiAssistantV2Page visible={visible} compactKeyboard={compactKeyboard} />);
 }
 
 export const routes: RouteConfig[] = [
@@ -141,9 +133,5 @@ export const routes: RouteConfig[] = [
   { nameKey: '仓库收藏者', path: '/repos/:owner/:repo/stargazers', element: page(<StargazersPage />) },
   { nameKey: '设置', path: '/settings', element: page(<SettingsPage />) },
   { nameKey: 'GraphQL Playground', path: '/graphql-playground', element: page(<GraphQLPlaygroundPage />) },
-  { nameKey: 'AI 助手', path: ASSISTANT_PATH, element: null },
-  { nameKey: 'AI 助手', path: '/ai-assistant-v1', element: <Navigate to="/ai-assistant" replace />, visible: false },
-  { nameKey: 'AI 设置', path: '/ai-settings', element: page(<AiSettingsPage />) },
-  { nameKey: 'AI 设置', path: '/ai-settings/:section', element: page(<AiSettingsPage />) },
   { nameKey: '全部功能', path: '/more', element: page(<MorePage />) },
 ];

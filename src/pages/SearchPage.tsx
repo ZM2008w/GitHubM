@@ -740,8 +740,31 @@ export default function SearchPage() {
           ))}
         </div>
 
-        {/* 结果摘要行已移除：关键词/总数/页码/排序对移动端属冗余噪音，会挤占首屏第一条结果；
-            当前排序仍可从搜索框左侧排序按钮的 title / aria-label 获知 */}
+        {/* 排序方式：以标签形式常驻显示，点一下即可切换并重新搜索 */}
+        {sortOptions.length > 1 && (
+          <div className="flex items-center gap-2 overflow-x-auto scrollbar-none pb-1">
+            <span className="shrink-0 text-xs text-muted-foreground">{i18n.t('排序')}</span>
+            {sortOptions.map((opt) => {
+              const { icon: OptIcon } = SORT_ICONS[opt.value];
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => handleSortChange(opt.value)}
+                  className={cn(
+                    'shrink-0 flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs transition-colors',
+                    sortOption === opt.value
+                      ? 'border-primary bg-primary/10 text-primary font-medium'
+                      : 'border-border text-muted-foreground hover:text-foreground hover:bg-secondary/60'
+                  )}
+                >
+                  <OptIcon className="w-3 h-3" />
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
       <PageScrollArea className="space-y-4 lg:pb-1" role="region" aria-label={i18n.t('搜索结果')} tabIndex={0}>
         {/* 搜索结果 */}

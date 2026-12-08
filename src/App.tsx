@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect } from 'react';
 import { HashRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { Toaster } from '@/components/ui/sonner';
 import { ConfirmDialogHost } from '@/components/ui/confirm-dialog';
@@ -9,7 +9,7 @@ import { NetworkStatusBanner } from '@/components/NetworkStatusBanner';
 import { GitHubRateLimitBanner } from '@/components/system/GitHubRateLimitBanner';
 import LaunchUpdateChecker from '@/components/system/LaunchUpdateChecker';
 import RouteScrollManager from '@/components/system/RouteScrollManager';
-import { ASSISTANT_PATH, assistantPage, routes } from './routes';
+import { routes } from './routes';
 import { useChatViewport } from '@/hooks/use-chat-viewport';
 import { recordVisit, recordGlobalVisit } from '@/lib/visitStats';
 
@@ -64,33 +64,6 @@ function VisitTracker() {
   return null;
 }
 
-function AssistantHost() {
-  const { isAuthenticated, loading, token, user } = useAuth();
-  if (loading || !isAuthenticated || !token || !user) return null;
-  return <AccountAssistant key={token} />;
-}
-
-function AccountAssistant() {
-  const location = useLocation();
-  const visible = location.pathname.replace(/\/+$/, '').toLowerCase() === ASSISTANT_PATH;
-  const [visited, setVisited] = useState(visible);
-  const isNativeApp = Boolean((window as Window & { AndroidBridge?: unknown }).AndroidBridge);
-  const webViewport = useChatViewport(visible && !isNativeApp);
-  const compactKeyboard = Boolean(webViewport?.keyboardOpen && webViewport.height < 320);
-  useEffect(() => {
-    if (visible) setVisited(true);
-  }, [visible]);
-  if (!visited && !visible) return null;
-
-  return (
-    <div hidden={!visible}>
-      <MainLayout active={visible} mode={isNativeApp ? 'scroll' : 'viewport-panes'} chatViewport={webViewport}>
-        {assistantPage(visible, compactKeyboard)}
-      </MainLayout>
-    </div>
-  );
-}
-
 function ProtectedPageLayout({ mode, children }: { mode?: MainLayoutMode; children: React.ReactNode }) {
   const isNativeApp = Boolean((window as Window & { AndroidBridge?: unknown }).AndroidBridge);
   const viewport = useChatViewport(mode === 'viewport-panes' && !isNativeApp);
@@ -113,7 +86,6 @@ function AppContent() {
       <VisitTracker />
       <RouteScrollManager />
       <LaunchUpdateChecker />
-      <AssistantHost />
       <Routes key={token || 'signed-out'}>
         {/* 公开路由（登录页） */}
         {routes
@@ -131,9 +103,7 @@ function AppContent() {
               path={route.path}
               element={
                 <RouteGuard>
-                  {route.path !== ASSISTANT_PATH && (
-                    route.ownLayout ? route.element : <ProtectedPageLayout mode={route.layoutMode}>{route.element}</ProtectedPageLayout>
-                  )}
+                  {route.ownLayout ? route.element : <ProtectedPageLayout mode={route.layoutMode}>{route.element}</ProtectedPageLayout>}
                 </RouteGuard>
               }
             />

@@ -115,8 +115,6 @@ import { toast } from 'sonner';
 import { copyToClipboard } from '@/lib/utils';
 import { decodeBase64Content } from '@/lib/utils';
 import { parse as parseYaml } from 'yaml';
-import { buildActionsFailurePrompt } from '@/lib/actionsAiPrompt';
-import { setAiTaskHandoff } from '@/lib/aiTaskHandoff';
 import i18n from "@/i18n";
 import { useAuth } from "@/contexts/AuthContext";
 import { isRepoOwner } from "@/lib/repoPermissions";
@@ -491,30 +489,6 @@ function LogPanel({
       setDownloadingLog(false);
     }
   };
-  const handleAnalyzeWithAi = () => {
-    const prompt = buildActionsFailurePrompt({
-      repoFullName: `${owner}/${repo}`,
-      branch,
-      jobName,
-      jobId,
-      runId,
-      conclusion: jobConclusion,
-      htmlUrl: jobHtmlUrl,
-      failedSteps,
-      logs: stripAnsi(logs),
-    });
-    if (!setAiTaskHandoff({
-      prompt,
-      repoFullName: `${owner}/${repo}`,
-      branch,
-      source: 'actions',
-    })) {
-      toast.error(i18n.t('无法传递给 AI 助手，请重试'));
-      return;
-    }
-    toast.success(i18n.t('已发送失败日志到 AI 助手'));
-    navigate('/ai-assistant');
-  };
 
   return (
     <div className="bg-[#0d1117] border border-border rounded-lg overflow-hidden">
@@ -539,19 +513,6 @@ function LogPanel({
             : <Download className="w-3 h-3" />}
           <span className="hidden sm:inline">{i18n.t('下载')}</span>
         </Button>
-        {!isRunning && (jobConclusion === 'failure' || jobConclusion === 'timed_out') && (
-          <Button
-            variant="ghost"
-            size="sm"
-            className="h-6 px-1.5 sm:px-2 text-xs text-primary hover:text-primary hover:bg-primary/10 gap-1 shrink-0 whitespace-nowrap"
-            onClick={handleAnalyzeWithAi}
-            disabled={loading || !logs}
-            title={i18n.t('发送失败日志给 AI 分析')}
-          >
-            <Sparkles className="w-3 h-3" />
-            <span>{i18n.t('AI分析')}</span>
-          </Button>
-        )}
         <Button
           variant="ghost"
           size="sm"
