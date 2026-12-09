@@ -1,0 +1,853 @@
+diff --git a/android/app/src/main/AndroidManifest.xml b/android/app/src/main/AndroidManifest.xml
+index fdd88b3..eeb8fbc 100644
+--- a/android/app/src/main/AndroidManifest.xml
++++ b/android/app/src/main/AndroidManifest.xml
+@@ -44,6 +44,10 @@
+         <intent>
+             <action android:name="android.media.action.IMAGE_CAPTURE" />
+         </intent>
++        <!-- 朗读：Android 11+ 需声明才能发现系统 TTS 引擎，否则 TextToSpeech 初始化失败、无声 -->
++        <intent>
++            <action android:name="android.intent.action.TTS_SERVICE" />
++        </intent>
+     </queries>
+ 
+     <application
+diff --git a/android/app/src/main/java/com/github/manager/MainActivity.kt b/android/app/src/main/java/com/github/manager/MainActivity.kt
+index 4af8090..b642ef4 100644
+--- a/android/app/src/main/java/com/github/manager/MainActivity.kt
++++ b/android/app/src/main/java/com/github/manager/MainActivity.kt
+@@ -7,9 +7,11 @@ import android.content.Context
+ import android.content.Intent
+ import android.content.pm.PackageManager
+ import android.graphics.Color
++import android.media.AudioAttributes
+ import android.net.Uri
+ import android.os.Build
+ import android.os.Bundle
++import android.speech.tts.TextToSpeech
+ import android.os.Environment
+ import android.os.Handler
+ import android.os.Looper
+@@ -44,6 +46,7 @@ import com.google.android.material.bottomnavigation.BottomNavigationView
+ import java.io.File
+ import java.io.IOException
+ import java.io.OutputStream
++import java.util.Locale
+ import java.util.UUID
+ import java.net.HttpURLConnection
+ import java.net.URL
+@@ -109,6 +112,20 @@ class MainActivity : AppCompatActivity() {
+     )
+     /** 当前激活的菜单项，避免重复导航 */
+     private var currentNavItemId: Int = R.id.nav_home
++    /** 每个 Tab 最后停留的完整路径（含 query），点底部 Tab 时回到这里 */
++    private val tabLastPath = mutableMapOf<Int, String>()
++    /**
++     * 当前所在的 Tab，按"用户点进来的那个 Tab"算：
++     * 从搜索页点进仓库详情后，详情页仍算在搜索 Tab 名下，
++     * 这样点「搜索」能回到刚才那个仓库，而不是搜索列表。
++     */
++    private var activeTabId: Int = R.id.nav_home
++    /** WebView 当前路径（含 query），由前端 notifyRoute 与 onPageFinished 更新 */
++    private var currentWebPath: String = "/"
++    // ── 朗读（系统 TextToSpeech）──────────────────────────────────
++    private var tts: TextToSpeech? = null
++    private var ttsReady = false
++    private var pendingTtsText: String? = null
+     /** 当前底部导航栏选中色（由 notifyAccent 更新，随主题色方案变化） */
+     private var currentAccentColor: Int = Color.parseColor("#8461B8")  // 默认与 Web 端首个莫奈色板主色一致
+     /** 当前是否为深色模式（用于 notifyAccent 确定未选中色；默认浅色） */
+@@ -286,6 +303,54 @@ class MainActivity : AppCompatActivity() {
+          * Token 安全存储：Android Keystore 加密后写入私有 SharedPreferences。
+          * 前端通过 src/lib/secureStorage.ts 读写，Web 端仍回退 localStorage。
+          */
++        /**
++         * 朗读：由前端 src/lib/tts.ts 调用，走系统 TextToSpeech。
++         * 调用：window.AndroidBridge.ttsSpeak(text)
++         */
++        @JavascriptInterface
++        fun ttsSpeak(text: String) {
++            if (text.isBlank()) return
++            runOnUiThread {
++                ensureTts()
++                if (ttsReady) {
++                    runCatching { tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "gm-tts") }
++                } else {
++                    pendingTtsText = text
++                }
++            }
++        }
++
++        /** 停止朗读：window.AndroidBridge.ttsStop() */
++        @JavascriptInterface
++        fun ttsStop() {
++            runOnUiThread {
++                pendingTtsText = null
++                runCatching { tts?.stop() }
++            }
++        }
++
++        /** 是否正在朗读：window.AndroidBridge.ttsSpeaking() */
++        @JavascriptInterface
++        fun ttsSpeaking(): Boolean = try {
++            tts?.isSpeaking == true
++        } catch (_: Exception) {
++            false
++        }
++
++        /**
++         * 路由上报：前端每次 hash 路由变化时调用，用于底部 Tab 记住最后停留位置。
++         * 调用：window.AndroidBridge.notifyRoute('/repos/owner/name')
++         */
++        @JavascriptInterface
++        fun notifyRoute(path: String) {
++            if (!path.startsWith("/")) return
++            runOnUiThread {
++                currentWebPath = path
++                tabLastPath[activeTabId] = path
++                syncBottomNavSelection(path)
++            }
++        }
++
+         @JavascriptInterface
+         fun secureGet(key: String): String? = try {
+             SecureStore.get(this@MainActivity, key)
+@@ -811,6 +876,9 @@ class MainActivity : AppCompatActivity() {
+         splashDismissed = true
+         // 停止光标闪烁，取消所有启动画面相关的 Handler 消息
+         cursorBlinkRunnable?.let { splashHandler.removeCallbacks(it) }
++        runCatching { tts?.stop() }
++        runCatching { tts?.shutdown() }
++        tts = null
+         splashHandler.removeCallbacksAndMessages(null)
+ 
+         // 恢复状态栏：启动画面结束，主界面需要显示状态栏
+@@ -1433,6 +1501,20 @@ class MainActivity : AppCompatActivity() {
+                 return true
+             }
+ 
++            /**
++             * HashRouter 只改 URL 的 fragment，不会重新加载页面，
++             * 但每次 hash 变化系统都会回调这里，用它记录 Tab 停留位置最可靠。
++             */
++            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
++                super.doUpdateVisitedHistory(view, url, isReload)
++                val hash = url?.substringAfter("#", "") ?: return
++                if (hash.isEmpty()) return
++                val path = if (hash.startsWith("/")) hash else "/$hash"
++                currentWebPath = path
++                tabLastPath[activeTabId] = path
++                syncBottomNavSelection(path)
++            }
++
+             /**
+              * 每次页面导航完成后，从 URL fragment（HashRouter）中解析当前路径，
+              * 并同步更新底部导航栏的选中状态。
+@@ -1442,6 +1524,8 @@ class MainActivity : AppCompatActivity() {
+                 super.onPageFinished(view, url)
+                 val hash = url?.substringAfter("#", "") ?: return
+                 val path = if (hash.startsWith("/")) hash else "/$hash"
++                currentWebPath = path
++                tabLastPath[activeTabId] = path
+                 syncBottomNavSelection(path)
+             }
+         }
+@@ -1474,9 +1558,21 @@ class MainActivity : AppCompatActivity() {
+ 
+     private fun setupBottomNavListener() {
+         bottomNav.setOnItemSelectedListener { item ->
+-            val path = navPathMap.entries.firstOrNull { it.value == item.itemId }?.key ?: "/"
++            // 先看 WebView 此刻真实停在哪（不依赖前端上报），记到它所属的 Tab 名下
++            currentHashPath()?.let { live ->
++                if (live.startsWith("/")) {
++                    currentWebPath = live
++                    tabLastPath[activeTabId] = live
++                }
++            }
++            val rootPath = navPathMap.entries.firstOrNull { it.value == item.itemId }?.key ?: "/"
+             val targetId = item.itemId
+-            if (targetId == currentNavItemId) return@setOnItemSelectedListener false
++            // 回到该 Tab 上次停留的位置（含仓库详情等子页面）；已经在那儿就回根
++            val remembered = tabLastPath[targetId]
++            val path = if (remembered != null && remembered != currentWebPath) remembered else rootPath
++            if (path == currentWebPath) return@setOnItemSelectedListener false
++            currentWebPath = path
++            activeTabId = targetId
+ 
+             // 通过修改 location.hash 触发 HashRouter 路由跳转。
+             // WebView 在 hash 变化后可能沿用上一个页面的原生滚动偏移，
+@@ -1502,6 +1598,65 @@ class MainActivity : AppCompatActivity() {
+         }
+     }
+ 
++    /** 懒初始化系统朗读引擎，首次调用时初始化，就绪前先暂存文本 */
++    private fun ensureTts() {
++        if (tts != null) return
++        tts = TextToSpeech(this) { status ->
++            if (status == TextToSpeech.SUCCESS) {
++                val engine = tts
++                if (engine != null) {
++                    // 媒体流 + 语音内容类型，避免走通话音轨导致没声音
++                    runCatching {
++                        engine.setAudioAttributes(
++                            AudioAttributes.Builder()
++                                .setUsage(AudioAttributes.USAGE_MEDIA)
++                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
++                                .build()
++                        )
++                    }
++                    val lang = runCatching { engine.setLanguage(Locale.SIMPLIFIED_CHINESE) }
++                        .getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
++                    if (lang == TextToSpeech.LANG_MISSING_DATA || lang == TextToSpeech.LANG_NOT_SUPPORTED) {
++                        // 退回系统默认中文，仍不行就提示装语音包
++                        val fallback = runCatching { engine.setLanguage(Locale.CHINESE) }
++                            .getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
++                        if (fallback == TextToSpeech.LANG_MISSING_DATA || fallback == TextToSpeech.LANG_NOT_SUPPORTED) {
++                            Toast.makeText(
++                                this@MainActivity,
++                                "系统缺少中文语音包：设置 → 无障碍 → 文字转语音 → 安装中文语音数据",
++                                Toast.LENGTH_LONG
++                            ).show()
++                        }
++                    }
++                    ttsReady = true
++                }
++                pendingTtsText?.let { text ->
++                    pendingTtsText = null
++                    runCatching { tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "gm-tts") }
++                }
++            } else {
++                // 初始化失败：释放掉，下次点击可以重试，并明确告诉用户原因
++                runCatching { tts?.shutdown() }
++                tts = null
++                ttsReady = false
++                pendingTtsText = null
++                Toast.makeText(
++                    this@MainActivity,
++                    "朗读失败：没找到可用的语音引擎，请到 设置 → 无障碍 → 文字转语音 里选一个引擎",
++                    Toast.LENGTH_LONG
++                ).show()
++            }
++        }
++    }
++
++    /** 从 WebView 当前 URL 里取 HashRouter 路径，例如 #/repos/a/b → /repos/a/b */
++    private fun currentHashPath(): String? {
++        val url = runCatching { webView.url }.getOrNull() ?: return null
++        val hash = url.substringAfter("#", "")
++        if (hash.isEmpty()) return null
++        return if (hash.startsWith("/")) hash else "/$hash"
++    }
++
+     /**
+      * 将最近任务栏（Overview）卡片头部颜色更新为当前强调色。
+      * Android 5.0+ (API 21) 通过 ActivityManager.TaskDescription 实现。
+diff --git a/src/App.tsx b/src/App.tsx
+index 618518d..049151f 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -9,6 +9,7 @@ import { NetworkStatusBanner } from '@/components/NetworkStatusBanner';
+ import { GitHubRateLimitBanner } from '@/components/system/GitHubRateLimitBanner';
+ import LaunchUpdateChecker from '@/components/system/LaunchUpdateChecker';
+ import RouteScrollManager from '@/components/system/RouteScrollManager';
++import BuildRunFab from '@/components/BuildRunFab';
+ import { routes } from './routes';
+ import { useChatViewport } from '@/hooks/use-chat-viewport';
+ import { recordVisit, recordGlobalVisit } from '@/lib/visitStats';
+@@ -112,6 +113,7 @@ function AppContent() {
+         {/* 404 重定向 */}
+         <Route path="*" element={<Navigate to="/" replace />} />
+       </Routes>
++      <BuildRunFab />
+       <NetworkStatusBanner />
+       <GitHubRateLimitBanner />
+       <Toaster richColors position="top-right" />
+diff --git a/src/components/BuildRunFab.tsx b/src/components/BuildRunFab.tsx
+new file mode 100644
+index 0000000..4cd8518
+--- /dev/null
++++ b/src/components/BuildRunFab.tsx
+@@ -0,0 +1,209 @@
++import { useCallback, useEffect, useRef, useState } from 'react';
++import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
++import { useLocation, useNavigate } from 'react-router-dom';
++import { CheckCircle2, Hammer, Loader2, XCircle } from 'lucide-react';
++import { getWorkflowRun } from '@/services/github';
++import {
++  clearTrackedBuildRun,
++  getTrackedBuildRun,
++  isBuildActive,
++  onTrackedBuildRunChange,
++  trackBuildRun,
++  type TrackedBuildRun,
++} from '@/lib/buildRunStore';
++
++const POS_KEY = 'ghm:build-fab-pos';
++const STALE_MS = 12 * 60 * 60 * 1000; // 完成超过 12 小时的记录不再显示
++
++type Pos = { x: number; y: number };
++
++function readPos(): Pos | null {
++  if (typeof window === 'undefined') return null;
++  try {
++    const raw = window.localStorage.getItem(POS_KEY);
++    if (!raw) return null;
++    const p = JSON.parse(raw) as Partial<Pos>;
++    if (typeof p?.x !== 'number' || typeof p?.y !== 'number') return null;
++    return { x: p.x, y: p.y };
++  } catch {
++    return null;
++  }
++}
++
++function savePos(p: Pos): void {
++  try {
++    window.localStorage.setItem(POS_KEY, JSON.stringify(p));
++  } catch {
++    /* ignore */
++  }
++}
++
++function clamp(v: number, min: number, max: number): number {
++  return Math.min(Math.max(v, min), max);
++}
++
++/**
++ * 「构建中 / 构建完成」悬浮按钮。
++ * - 进行中：转圈 + 「构建中」，点一下回到运行详情
++ * - 已完成：显示「构建完成 / 构建失败」，不会自己消失，点进去之后才清除
++ * - 可拖动，位置记在本地，下次还在原地
++ */
++export default function BuildRunFab() {
++  const [tracked, setTracked] = useState<TrackedBuildRun | null>(() => getTrackedBuildRun());
++  const [pos, setPos] = useState<Pos | null>(() => readPos());
++  const posRef = useRef<Pos | null>(pos);
++  const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number; moved: boolean } | null>(null);
++  const buttonRef = useRef<HTMLButtonElement | null>(null);
++  const navigate = useNavigate();
++  const location = useLocation();
++
++  useEffect(() => {
++    posRef.current = pos;
++  }, [pos]);
++
++  useEffect(() => onTrackedBuildRunChange(() => setTracked(getTrackedBuildRun())), []);
++
++  const active = tracked ? isBuildActive(tracked.status, tracked.conclusion) : false;
++
++  /** 只在构建进行中时轮询；完成后不再查询，按钮原地等用户点 */
++  const refresh = useCallback(async () => {
++    const current = getTrackedBuildRun();
++    if (!current || !isBuildActive(current.status, current.conclusion)) return;
++    try {
++      const run = await getWorkflowRun(current.owner, current.repo, current.runId);
++      trackBuildRun({
++        owner: current.owner,
++        repo: current.repo,
++        runId: current.runId,
++        status: run.status,
++        conclusion: run.conclusion,
++      });
++    } catch {
++      // 网络抖动时保留按钮
++    }
++  }, []);
++
++  useEffect(() => {
++    if (!tracked || !active) return;
++    void refresh();
++    const timer = window.setInterval(() => void refresh(), 20000);
++    return () => window.clearInterval(timer);
++  }, [tracked, active, refresh]);
++
++  // 屏幕尺寸变化后把位置收回可视区
++  useEffect(() => {
++    const onResize = () => {
++      const p = posRef.current;
++      if (!p) return;
++      const next = {
++        x: clamp(p.x, 4, Math.max(4, window.innerWidth - 100)),
++        y: clamp(p.y, 4, Math.max(4, window.innerHeight - 60)),
++      };
++      setPos(next);
++      savePos(next);
++    };
++    window.addEventListener('resize', onResize);
++    return () => window.removeEventListener('resize', onResize);
++  }, []);
++
++  if (!tracked) return null;
++
++  const target = `/repos/${tracked.owner}/${tracked.repo}/actions/runs/${tracked.runId}`;
++  if (location.pathname === target) return null;
++
++  const finished = !active;
++  const success = tracked.conclusion === 'success';
++  const failed =
++    tracked.conclusion === 'failure' ||
++    tracked.conclusion === 'timed_out' ||
++    tracked.conclusion === 'cancelled' ||
++    tracked.conclusion === 'startup_failure';
++
++  if (finished && Date.now() - (tracked.updatedAt || 0) > STALE_MS) return null;
++
++  const label = active ? '构建中' : success ? '构建完成' : failed ? '构建失败' : '构建结束';
++
++  const activate = () => {
++    navigate(target);
++    // 已结束的构建：点进去之后才把这条记录清掉，按钮随之消失
++    if (finished) clearTrackedBuildRun(tracked.runId);
++  };
++
++  const onPointerDown = (e: ReactPointerEvent<HTMLButtonElement>) => {
++    const rect = e.currentTarget.getBoundingClientRect();
++    dragRef.current = {
++      startX: e.clientX,
++      startY: e.clientY,
++      origX: rect.left,
++      origY: rect.top,
++      moved: false,
++    };
++    try {
++      e.currentTarget.setPointerCapture(e.pointerId);
++    } catch {
++      /* ignore */
++    }
++  };
++
++  const onPointerMove = (e: ReactPointerEvent<HTMLButtonElement>) => {
++    const d = dragRef.current;
++    if (!d) return;
++    const dx = e.clientX - d.startX;
++    const dy = e.clientY - d.startY;
++    if (!d.moved && Math.hypot(dx, dy) < 6) return;
++    d.moved = true;
++    const next: Pos = {
++      x: clamp(d.origX + dx, 4, Math.max(4, window.innerWidth - 100)),
++      y: clamp(d.origY + dy, 4, Math.max(4, window.innerHeight - 60)),
++    };
++    posRef.current = next;
++    setPos(next);
++  };
++
++  const onPointerUp = (e: ReactPointerEvent<HTMLButtonElement>) => {
++    const d = dragRef.current;
++    dragRef.current = null;
++    if (!d) return;
++    try {
++      e.currentTarget.releasePointerCapture(e.pointerId);
++    } catch {
++      /* ignore */
++    }
++    if (d.moved) {
++      const p = posRef.current;
++      if (p) savePos(p);
++      return;
++    }
++    activate();
++  };
++
++  const tone = active
++    ? 'bg-[#2C2C2E] text-white'
++    : success
++      ? 'bg-[#1E7B45] text-white'
++      : failed
++        ? 'bg-[#9B2C2C] text-white'
++        : 'bg-[#4A4A4D] text-white';
++
++  const style: CSSProperties = pos
++    ? { left: pos.x, top: pos.y }
++    : { right: 16, bottom: 'calc(env(safe-area-inset-bottom, 0px) + 76px)' };
++
++  return (
++    <button
++      ref={buttonRef}
++      type="button"
++      onPointerDown={onPointerDown}
++      onPointerMove={onPointerMove}
++      onPointerUp={onPointerUp}
++      onPointerCancel={() => { dragRef.current = null; }}
++      onClick={(e) => e.preventDefault()}
++      className={`fixed z-50 flex touch-none select-none items-center gap-1.5 rounded-full px-3.5 py-2.5 text-xs font-medium shadow-lg shadow-black/25 transition-transform active:scale-95 ${tone}`}
++      style={style}
++      title={active ? '回到正在进行的构建' : '点一下查看这次构建'}
++    >
++      {active ? <Loader2 className="w-4 h-4 animate-spin" /> : success ? <CheckCircle2 className="w-4 h-4" /> : failed ? <XCircle className="w-4 h-4" /> : <Hammer className="w-4 h-4" />}
++      <span>{label}</span>
++    </button>
++  );
++}
+diff --git a/src/components/layouts/MainLayout.tsx b/src/components/layouts/MainLayout.tsx
+index 44841ad..bccea4c 100644
+--- a/src/components/layouts/MainLayout.tsx
++++ b/src/components/layouts/MainLayout.tsx
+@@ -371,6 +371,15 @@ export default function MainLayout({ children, active = true, chatViewport, mode
+   const navigate = useNavigate();
+   const [hasUnreadNotifications, setHasUnreadNotifications] = useState(false);
+ 
++  // 把当前路由上报给 Android 壳：底部 Tab 切走后回来能回到上次停留的页面
++  useEffect(() => {
++    const bridge = (window as unknown as { AndroidBridge?: { notifyRoute?: (path: string) => void } })
++      .AndroidBridge;
++    if (bridge?.notifyRoute) {
++      bridge.notifyRoute(`${location.pathname}${location.search}`);
++    }
++  }, [location.pathname, location.search]);
++
+   const targetLang = useTranslationStore(state => state.targetLang);
+   const setTargetLang = useTranslationStore(state => state.setTargetLang);
+ 
+diff --git a/src/lib/buildRunStore.ts b/src/lib/buildRunStore.ts
+new file mode 100644
+index 0000000..f1d2c0c
+--- /dev/null
++++ b/src/lib/buildRunStore.ts
+@@ -0,0 +1,111 @@
++/**
++ * 「正在跑的构建」记录。
++ *
++ * 用途：在 Actions 页面点了 Run workflow 之后，即使切到别的 Tab，
++ * 也能靠这个小记录在右下角保留一个「构建」悬浮按钮，一键跳回运行详情页。
++ * 构建结束（status=completed）就清掉，按钮自动消失。
++ *
++ * 存 localStorage：切 Tab 会重挂载页面组件，内存状态留不住；刷新也能恢复。
++ */
++
++export type TrackedBuildRun = {
++  owner: string;
++  repo: string;
++  runId: number;
++  status: string | null;
++  conclusion: string | null;
++  updatedAt: number;
++};
++
++const STORAGE_KEY = 'ghm:tracked-build-run';
++const CHANGE_EVENT = 'ghm:tracked-build-run-change';
++
++/** 这些状态算「还在跑」，需要保留悬浮按钮 */
++export function isBuildActive(
++  status: string | null | undefined,
++  conclusion: string | null | undefined
++): boolean {
++  if (conclusion === 'action_required') return true;
++  return status === 'queued' || status === 'in_progress' || status === 'waiting' || status === 'requested';
++}
++
++export function getTrackedBuildRun(): TrackedBuildRun | null {
++  if (typeof window === 'undefined') return null;
++  try {
++    const raw = window.localStorage.getItem(STORAGE_KEY);
++    if (!raw) return null;
++    const parsed = JSON.parse(raw) as Partial<TrackedBuildRun>;
++    if (!parsed?.owner || !parsed?.repo || !parsed?.runId) return null;
++    return {
++      owner: parsed.owner,
++      repo: parsed.repo,
++      runId: Number(parsed.runId),
++      status: parsed.status ?? null,
++      conclusion: parsed.conclusion ?? null,
++      updatedAt: parsed.updatedAt ?? 0,
++    };
++  } catch {
++    return null;
++  }
++}
++
++/** 记录（或更新）当前构建；内容没变就不写，避免事件风暴 */
++export function trackBuildRun(run: {
++  owner: string;
++  repo: string;
++  runId: number;
++  status?: string | null;
++  conclusion?: string | null;
++}): void {
++  if (typeof window === 'undefined') return;
++  const next: TrackedBuildRun = {
++    owner: run.owner,
++    repo: run.repo,
++    runId: Number(run.runId),
++    status: run.status ?? null,
++    conclusion: run.conclusion ?? null,
++    updatedAt: Date.now(),
++  };
++  const current = getTrackedBuildRun();
++  if (
++    current &&
++    current.owner === next.owner &&
++    current.repo === next.repo &&
++    current.runId === next.runId &&
++    current.status === next.status &&
++    current.conclusion === next.conclusion
++  ) {
++    return;
++  }
++  try {
++    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
++  } catch {
++    return;
++  }
++  window.dispatchEvent(new Event(CHANGE_EVENT));
++}
++
++/** 清掉记录；传了 runId 就只在匹配时清，避免误删别的仓库的构建 */
++export function clearTrackedBuildRun(runId?: number): void {
++  if (typeof window === 'undefined') return;
++  const current = getTrackedBuildRun();
++  if (!current) return;
++  if (runId != null && current.runId !== Number(runId)) return;
++  try {
++    window.localStorage.removeItem(STORAGE_KEY);
++  } catch {
++    return;
++  }
++  window.dispatchEvent(new Event(CHANGE_EVENT));
++}
++
++/** 订阅变化（本页事件 + 跨标签页 storage 事件） */
++export function onTrackedBuildRunChange(callback: () => void): () => void {
++  if (typeof window === 'undefined') return () => {};
++  window.addEventListener(CHANGE_EVENT, callback);
++  window.addEventListener('storage', callback);
++  return () => {
++    window.removeEventListener(CHANGE_EVENT, callback);
++    window.removeEventListener('storage', callback);
++  };
++}
+diff --git a/src/lib/tts.ts b/src/lib/tts.ts
+new file mode 100644
+index 0000000..5e4e351
+--- /dev/null
++++ b/src/lib/tts.ts
+@@ -0,0 +1,112 @@
++/**
++ * 朗读工具。
++ * - Android APK：走 MainActivity 暴露的 AndroidBridge.ttsSpeak / ttsStop / ttsSpeaking，
++ *   底层是系统 TextToSpeech（Android WebView 不支持 Web Speech API，必须走原生）。
++ * - 浏览器 / 桌面：回退到 Web Speech API 的 speechSynthesis。
++ */
++
++type AndroidTtsBridge = {
++  ttsSpeak?: (text: string) => void;
++  ttsStop?: () => void;
++  ttsSpeaking?: () => boolean;
++};
++
++function getBridge(): AndroidTtsBridge | undefined {
++  if (typeof window === 'undefined') return undefined;
++  return (window as unknown as { AndroidBridge?: AndroidTtsBridge }).AndroidBridge;
++}
++
++/** 当前环境是否支持朗读 */
++export function ttsSupported(): boolean {
++  if (getBridge()?.ttsSpeak) return true;
++  return typeof window !== 'undefined' && 'speechSynthesis' in window;
++}
++
++/** 开始朗读，返回是否成功发起 */
++export function ttsSpeak(text: string): boolean {
++  const content = (text || '').trim();
++  if (!content) return false;
++  const bridge = getBridge();
++  if (bridge?.ttsSpeak) {
++    try {
++      bridge.ttsStop?.();
++      bridge.ttsSpeak(content);
++      return true;
++    } catch {
++      return false;
++    }
++  }
++  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
++    try {
++      window.speechSynthesis.cancel();
++      const utterance = new SpeechSynthesisUtterance(content);
++      utterance.lang = 'zh-CN';
++      window.speechSynthesis.speak(utterance);
++      return true;
++    } catch {
++      return false;
++    }
++  }
++  return false;
++}
++
++/** 停止朗读 */
++export function ttsStop(): void {
++  const bridge = getBridge();
++  if (bridge?.ttsStop) {
++    try {
++      bridge.ttsStop();
++    } catch {
++      /* ignore */
++    }
++    return;
++  }
++  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
++    window.speechSynthesis.cancel();
++  }
++}
++
++/** 是否正在朗读 */
++export function ttsIsSpeaking(): boolean {
++  const bridge = getBridge();
++  if (bridge?.ttsSpeaking) {
++    try {
++      return Boolean(bridge.ttsSpeaking());
++    } catch {
++      return false;
++    }
++  }
++  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
++    return window.speechSynthesis.speaking;
++  }
++  return false;
++}
++
++/**
++ * Markdown 转纯文本，供朗读用。
++ * 去掉代码块、HTML 标签、图片、链接语法、标题井号、引用符号、列表符号、表格竖线、强调符号。
++ */
++export function markdownToPlain(markdown: string): string {
++  let text = markdown || '';
++  text = text.replace(/```[\s\S]*?```/g, ' ');
++  text = text.replace(/~~~[\s\S]*?~~~/g, ' ');
++  text = text.replace(/<script[\s\S]*?<\/script>/gi, ' ');
++  text = text.replace(/<style[\s\S]*?<\/style>/gi, ' ');
++  text = text.replace(/<[^>]+>/g, ' ');
++  text = text.replace(/!\[[^\]]*\]\([^)]*\)/g, ' ');
++  text = text.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1');
++  text = text.replace(/^\s{0,3}#{1,6}\s*/gm, '');
++  text = text.replace(/^\s{0,3}>\s?/gm, '');
++  text = text.replace(/^\s*[-*+]\s+/gm, '');
++  text = text.replace(/^\s*\d+[.)]\s+/gm, '');
++  text = text.replace(/^\s*\|?[\s:|-]{3,}\|?\s*$/gm, ' ');
++  text = text.replace(/\|/g, ' ');
++  text = text.replace(/^\s*[-*_]{3,}\s*$/gm, ' ');
++  text = text.replace(/`([^`]*)`/g, '$1');
++  text = text.replace(/\*\*([^*]+)\*\*/g, '$1');
++  text = text.replace(/__([^_]+)__/g, '$1');
++  text = text.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1$2');
++  text = text.replace(/[ \t]{2,}/g, ' ');
++  text = text.replace(/\n{3,}/g, '\n\n');
++  return text.trim();
++}
+diff --git a/src/pages/ActionsPage.tsx b/src/pages/ActionsPage.tsx
+index 42b459e..91dccd7 100644
+--- a/src/pages/ActionsPage.tsx
++++ b/src/pages/ActionsPage.tsx
+@@ -118,6 +118,12 @@ import { parse as parseYaml } from 'yaml';
+ import i18n from "@/i18n";
+ import { useAuth } from "@/contexts/AuthContext";
+ import { isRepoOwner } from "@/lib/repoPermissions";
++import {
++  clearTrackedBuildRun,
++  getTrackedBuildRun,
++  isBuildActive as isTrackedBuildActive,
++  trackBuildRun,
++} from "@/lib/buildRunStore";
+ 
+ function RunStatusBadge({ status, conclusion }: { status: string | null; conclusion: string | null }) {
+   if (status === 'in_progress' || status === 'queued' || status === 'waiting') {
+@@ -1087,7 +1093,14 @@ export default function ActionsPage() {
+     setLoadingRun(true);
+     getWorkflowRun(owner, repo, Number(runId))
+       .then((run) => {
+-        if (!cancelled) setSelectedRun(run);
++        if (cancelled) return;
++        setSelectedRun(run);
++        // 打开的就是进行中的构建：记下来，离开页面后右下角保留「构建中」按钮
++        if (isTrackedBuildActive(run.status, run.conclusion)) {
++          trackBuildRun({ owner, repo, runId: Number(runId), status: run.status, conclusion: run.conclusion });
++        } else if (run.status === 'completed') {
++          clearTrackedBuildRun(Number(runId));
++        }
+       })
+       .catch((err) => {
+         if (cancelled) return;
+@@ -1292,6 +1305,23 @@ export default function ActionsPage() {
+       if (controller.signal.aborted) return;
+       if (append) setRuns((prev) => [...prev, ...res.workflow_runs]);
+       else setRuns(res.workflow_runs);
++      // 列表里只要还有在跑的运行，就把它记成「构建中」，右下角出现按钮
++      const activeRun = res.workflow_runs.find(
++        (item) => item.status === 'in_progress' || item.status === 'queued' || item.status === 'waiting'
++      );
++      const trackedNow = getTrackedBuildRun();
++      const canTakeOver =
++        !trackedNow ||
++        (trackedNow.owner === owner && trackedNow.repo === repo && !isTrackedBuildActive(trackedNow.status, trackedNow.conclusion));
++      if (activeRun && canTakeOver) {
++        trackBuildRun({
++          owner,
++          repo,
++          runId: activeRun.id,
++          status: activeRun.status,
++          conclusion: activeRun.conclusion,
++        });
++      }
+       const total = Number(res.total_count ?? 0);
+       setTotalCount(total);
+       setHasMore(pg * 20 < total);
+diff --git a/src/pages/RepoDetailPage.tsx b/src/pages/RepoDetailPage.tsx
+index e9b4291..65e5635 100644
+--- a/src/pages/RepoDetailPage.tsx
++++ b/src/pages/RepoDetailPage.tsx
+@@ -29,7 +29,10 @@ import {
+   RefreshCw,
+   Share2,
+   KeyRound,
++  Volume2,
++  Square,
+ } from 'lucide-react';
++import { ttsSpeak, ttsStop, ttsIsSpeaking, markdownToPlain } from '@/lib/tts';
+ import { Button } from '@/components/ui/button';
+ import { Badge } from '@/components/ui/badge';
+ import { Skeleton } from '@/components/ui/skeleton';
+@@ -91,6 +94,26 @@ export default function RepoDetailPage() {
+   const [readme, setReadme] = useState<string>('');
+   // README 在仓库中的真实路径（Issue #21：用于解析正文里的相对链接/图片）
+   const [readmePath, setReadmePath] = useState<string>('');
++  // 朗读 README：Android 走系统 TTS，浏览器走 Web Speech
++  const [ttsOn, setTtsOn] = useState(false);
++  useEffect(() => {
++    if (!ttsOn) return;
++    const timer = window.setInterval(() => {
++      if (!ttsIsSpeaking()) setTtsOn(false);
++    }, 800);
++    return () => window.clearInterval(timer);
++  }, [ttsOn]);
++  const handleReadAloud = () => {
++    if (ttsOn) {
++      ttsStop();
++      setTtsOn(false);
++      return;
++    }
++    const text = [repo?.full_name, repo?.description, markdownToPlain(readme)]
++      .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
++      .join('。');
++    if (ttsSpeak(text)) setTtsOn(true);
++  };
+   const [commits, setCommits] = useState<GitHubCommit[]>([]);
+   const [languages, setLanguages] = useState<Record<string, number>>({});
+   const [starred, setStarred] = useState(false);
+@@ -608,6 +631,18 @@ export default function RepoDetailPage() {
+         <TabsContent value="readme">
+           <Card className="bg-card border-border">
+             <CardContent className="p-6">
++              <div className="mb-3 flex items-center justify-end">
++                <Button
++                  size="sm"
++                  variant="outline"
++                  onClick={handleReadAloud}
++                  disabled={!readme}
++                  className="gap-1.5"
++                >
++                  {ttsOn ? <Square className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
++                  {ttsOn ? i18n.t('停止') : i18n.t('朗读')}
++                </Button>
++              </div>
+               {readme ? (
+                 <MarkdownRenderer
+                   content={readme}
