@@ -9,6 +9,7 @@ import { NetworkStatusBanner } from '@/components/NetworkStatusBanner';
 import { GitHubRateLimitBanner } from '@/components/system/GitHubRateLimitBanner';
 import LaunchUpdateChecker from '@/components/system/LaunchUpdateChecker';
 import RouteScrollManager from '@/components/system/RouteScrollManager';
+import BuildRunFab from '@/components/BuildRunFab';
 import { routes } from './routes';
 import { useChatViewport } from '@/hooks/use-chat-viewport';
 import { recordVisit, recordGlobalVisit } from '@/lib/visitStats';
@@ -112,6 +113,7 @@ function AppContent() {
         {/* 404 重定向 */}
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
+      <BuildRunFab />
       <NetworkStatusBanner />
       <GitHubRateLimitBanner />
       <Toaster richColors position="top-right" />

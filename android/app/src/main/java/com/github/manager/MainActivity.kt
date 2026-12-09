@@ -7,9 +7,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.media.AudioAttributes
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.speech.tts.TextToSpeech
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
@@ -44,6 +46,7 @@ import com.google.android.material.bottomnavigation.BottomNavigationView
 import java.io.File
 import java.io.IOException
 import java.io.OutputStream
+import java.util.Locale
 import java.util.UUID
 import java.net.HttpURLConnection
 import java.net.URL
@@ -109,6 +112,20 @@ class MainActivity : AppCompatActivity() {
     )
     /** 当前激活的菜单项，避免重复导航 */
     private var currentNavItemId: Int = R.id.nav_home
+    /** 每个 Tab 最后停留的完整路径（含 query），点底部 Tab 时回到这里 */
+    private val tabLastPath = mutableMapOf<Int, String>()
+    /**
+     * 当前所在的 Tab，按"用户点进来的那个 Tab"算：
+     * 从搜索页点进仓库详情后，详情页仍算在搜索 Tab 名下，
+     * 这样点「搜索」能回到刚才那个仓库，而不是搜索列表。
+     */
+    private var activeTabId: Int = R.id.nav_home
+    /** WebView 当前路径（含 query），由前端 notifyRoute 与 onPageFinished 更新 */
+    private var currentWebPath: String = "/"
+    // ── 朗读（系统 TextToSpeech）──────────────────────────────────
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+    private var pendingTtsText: String? = null
     /** 当前底部导航栏选中色（由 notifyAccent 更新，随主题色方案变化） */
     private var currentAccentColor: Int = Color.parseColor("#8461B8")  // 默认与 Web 端首个莫奈色板主色一致
     /** 当前是否为深色模式（用于 notifyAccent 确定未选中色；默认浅色） */
@@ -286,6 +303,54 @@ class MainActivity : AppCompatActivity() {
          * Token 安全存储：Android Keystore 加密后写入私有 SharedPreferences。
          * 前端通过 src/lib/secureStorage.ts 读写，Web 端仍回退 localStorage。
          */
+        /**
+         * 朗读：由前端 src/lib/tts.ts 调用，走系统 TextToSpeech。
+         * 调用：window.AndroidBridge.ttsSpeak(text)
+         */
+        @JavascriptInterface
+        fun ttsSpeak(text: String) {
+            if (text.isBlank()) return
+            runOnUiThread {
+                ensureTts()
+                if (ttsReady) {
+                    runCatching { tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "gm-tts") }
+                } else {
+                    pendingTtsText = text
+                }
+            }
+        }
+
+        /** 停止朗读：window.AndroidBridge.ttsStop() */
+        @JavascriptInterface
+        fun ttsStop() {
+            runOnUiThread {
+                pendingTtsText = null
+                runCatching { tts?.stop() }
+            }
+        }
+
+        /** 是否正在朗读：window.AndroidBridge.ttsSpeaking() */
+        @JavascriptInterface
+        fun ttsSpeaking(): Boolean = try {
+            tts?.isSpeaking == true
+        } catch (_: Exception) {
+            false
+        }
+
+        /**
+         * 路由上报：前端每次 hash 路由变化时调用，用于底部 Tab 记住最后停留位置。
+         * 调用：window.AndroidBridge.notifyRoute('/repos/owner/name')
+         */
+        @JavascriptInterface
+        fun notifyRoute(path: String) {
+            if (!path.startsWith("/")) return
+            runOnUiThread {
+                currentWebPath = path
+                tabLastPath[activeTabId] = path
+                syncBottomNavSelection(path)
+            }
+        }
+
         @JavascriptInterface
         fun secureGet(key: String): String? = try {
             SecureStore.get(this@MainActivity, key)
@@ -811,6 +876,9 @@ class MainActivity : AppCompatActivity() {
         splashDismissed = true
         // 停止光标闪烁，取消所有启动画面相关的 Handler 消息
         cursorBlinkRunnable?.let { splashHandler.removeCallbacks(it) }
+        runCatching { tts?.stop() }
+        runCatching { tts?.shutdown() }
+        tts = null
         splashHandler.removeCallbacksAndMessages(null)
 
         // 恢复状态栏：启动画面结束，主界面需要显示状态栏
@@ -1434,6 +1502,20 @@ class MainActivity : AppCompatActivity() {
             }
 
             /**
+             * HashRouter 只改 URL 的 fragment，不会重新加载页面，
+             * 但每次 hash 变化系统都会回调这里，用它记录 Tab 停留位置最可靠。
+             */
+            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                super.doUpdateVisitedHistory(view, url, isReload)
+                val hash = url?.substringAfter("#", "") ?: return
+                if (hash.isEmpty()) return
+                val path = if (hash.startsWith("/")) hash else "/$hash"
+                currentWebPath = path
+                tabLastPath[activeTabId] = path
+                syncBottomNavSelection(path)
+            }
+
+            /**
              * 每次页面导航完成后，从 URL fragment（HashRouter）中解析当前路径，
              * 并同步更新底部导航栏的选中状态。
              * 例如：file:///android_asset/index.html#/repos/owner/name → path = "/repos/..."
@@ -1442,6 +1524,8 @@ class MainActivity : AppCompatActivity() {
                 super.onPageFinished(view, url)
                 val hash = url?.substringAfter("#", "") ?: return
                 val path = if (hash.startsWith("/")) hash else "/$hash"
+                currentWebPath = path
+                tabLastPath[activeTabId] = path
                 syncBottomNavSelection(path)
             }
         }
@@ -1474,9 +1558,21 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupBottomNavListener() {
         bottomNav.setOnItemSelectedListener { item ->
-            val path = navPathMap.entries.firstOrNull { it.value == item.itemId }?.key ?: "/"
+            // 先看 WebView 此刻真实停在哪（不依赖前端上报），记到它所属的 Tab 名下
+            currentHashPath()?.let { live ->
+                if (live.startsWith("/")) {
+                    currentWebPath = live
+                    tabLastPath[activeTabId] = live
+                }
+            }
+            val rootPath = navPathMap.entries.firstOrNull { it.value == item.itemId }?.key ?: "/"
             val targetId = item.itemId
-            if (targetId == currentNavItemId) return@setOnItemSelectedListener false
+            // 回到该 Tab 上次停留的位置（含仓库详情等子页面）；已经在那儿就回根
+            val remembered = tabLastPath[targetId]
+            val path = if (remembered != null && remembered != currentWebPath) remembered else rootPath
+            if (path == currentWebPath) return@setOnItemSelectedListener false
+            currentWebPath = path
+            activeTabId = targetId
 
             // 通过修改 location.hash 触发 HashRouter 路由跳转。
             // WebView 在 hash 变化后可能沿用上一个页面的原生滚动偏移，
@@ -1500,6 +1596,65 @@ class MainActivity : AppCompatActivity() {
             webView.evaluateJavascript(js, null)
             true
         }
+    }
+
+    /** 懒初始化系统朗读引擎，首次调用时初始化，就绪前先暂存文本 */
+    private fun ensureTts() {
+        if (tts != null) return
+        tts = TextToSpeech(this) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                val engine = tts
+                if (engine != null) {
+                    // 媒体流 + 语音内容类型，避免走通话音轨导致没声音
+                    runCatching {
+                        engine.setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .build()
+                        )
+                    }
+                    val lang = runCatching { engine.setLanguage(Locale.SIMPLIFIED_CHINESE) }
+                        .getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+                    if (lang == TextToSpeech.LANG_MISSING_DATA || lang == TextToSpeech.LANG_NOT_SUPPORTED) {
+                        // 退回系统默认中文，仍不行就提示装语音包
+                        val fallback = runCatching { engine.setLanguage(Locale.CHINESE) }
+                            .getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+                        if (fallback == TextToSpeech.LANG_MISSING_DATA || fallback == TextToSpeech.LANG_NOT_SUPPORTED) {
+                            Toast.makeText(
+                                this@MainActivity,
+                                "系统缺少中文语音包：设置 → 无障碍 → 文字转语音 → 安装中文语音数据",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                    ttsReady = true
+                }
+                pendingTtsText?.let { text ->
+                    pendingTtsText = null
+                    runCatching { tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "gm-tts") }
+                }
+            } else {
+                // 初始化失败：释放掉，下次点击可以重试，并明确告诉用户原因
+                runCatching { tts?.shutdown() }
+                tts = null
+                ttsReady = false
+                pendingTtsText = null
+                Toast.makeText(
+                    this@MainActivity,
+                    "朗读失败：没找到可用的语音引擎，请到 设置 → 无障碍 → 文字转语音 里选一个引擎",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    /** 从 WebView 当前 URL 里取 HashRouter 路径，例如 #/repos/a/b → /repos/a/b */
+    private fun currentHashPath(): String? {
+        val url = runCatching { webView.url }.getOrNull() ?: return null
+        val hash = url.substringAfter("#", "")
+        if (hash.isEmpty()) return null
+        return if (hash.startsWith("/")) hash else "/$hash"
     }
 
     /**

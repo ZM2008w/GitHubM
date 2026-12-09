@@ -118,6 +118,12 @@ import { parse as parseYaml } from 'yaml';
 import i18n from "@/i18n";
 import { useAuth } from "@/contexts/AuthContext";
 import { isRepoOwner } from "@/lib/repoPermissions";
+import {
+  clearTrackedBuildRun,
+  getTrackedBuildRun,
+  isBuildActive as isTrackedBuildActive,
+  trackBuildRun,
+} from "@/lib/buildRunStore";
 
 function RunStatusBadge({ status, conclusion }: { status: string | null; conclusion: string | null }) {
   if (status === 'in_progress' || status === 'queued' || status === 'waiting') {
@@ -1087,7 +1093,14 @@ export default function ActionsPage() {
     setLoadingRun(true);
     getWorkflowRun(owner, repo, Number(runId))
       .then((run) => {
-        if (!cancelled) setSelectedRun(run);
+        if (cancelled) return;
+        setSelectedRun(run);
+        // 打开的就是进行中的构建：记下来，离开页面后右下角保留「构建中」按钮
+        if (isTrackedBuildActive(run.status, run.conclusion)) {
+          trackBuildRun({ owner, repo, runId: Number(runId), status: run.status, conclusion: run.conclusion });
+        } else if (run.status === 'completed') {
+          clearTrackedBuildRun(Number(runId));
+        }
       })
       .catch((err) => {
         if (cancelled) return;
@@ -1292,6 +1305,23 @@ export default function ActionsPage() {
       if (controller.signal.aborted) return;
       if (append) setRuns((prev) => [...prev, ...res.workflow_runs]);
       else setRuns(res.workflow_runs);
+      // 列表里只要还有在跑的运行，就把它记成「构建中」，右下角出现按钮
+      const activeRun = res.workflow_runs.find(
+        (item) => item.status === 'in_progress' || item.status === 'queued' || item.status === 'waiting'
+      );
+      const trackedNow = getTrackedBuildRun();
+      const canTakeOver =
+        !trackedNow ||
+        (trackedNow.owner === owner && trackedNow.repo === repo && !isTrackedBuildActive(trackedNow.status, trackedNow.conclusion));
+      if (activeRun && canTakeOver) {
+        trackBuildRun({
+          owner,
+          repo,
+          runId: activeRun.id,
+          status: activeRun.status,
+          conclusion: activeRun.conclusion,
+        });
+      }
       const total = Number(res.total_count ?? 0);
       setTotalCount(total);
       setHasMore(pg * 20 < total);

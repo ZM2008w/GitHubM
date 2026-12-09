@@ -44,6 +44,10 @@
         <intent>
             <action android:name="android.media.action.IMAGE_CAPTURE" />
         </intent>
+        <!-- 朗读：Android 11+ 需声明才能发现系统 TTS 引擎，否则 TextToSpeech 初始化失败、无声 -->
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
     </queries>
 
     <application

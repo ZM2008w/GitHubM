@@ -371,6 +371,15 @@ export default function MainLayout({ children, active = true, chatViewport, mode
   const navigate = useNavigate();
   const [hasUnreadNotifications, setHasUnreadNotifications] = useState(false);
 
+  // 把当前路由上报给 Android 壳：底部 Tab 切走后回来能回到上次停留的页面
+  useEffect(() => {
+    const bridge = (window as unknown as { AndroidBridge?: { notifyRoute?: (path: string) => void } })
+      .AndroidBridge;
+    if (bridge?.notifyRoute) {
+      bridge.notifyRoute(`${location.pathname}${location.search}`);
+    }
+  }, [location.pathname, location.search]);
+
   const targetLang = useTranslationStore(state => state.targetLang);
   const setTargetLang = useTranslationStore(state => state.setTargetLang);
 

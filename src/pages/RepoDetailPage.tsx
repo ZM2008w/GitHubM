@@ -29,7 +29,10 @@ import {
   RefreshCw,
   Share2,
   KeyRound,
+  Volume2,
+  Square,
 } from 'lucide-react';
+import { ttsSpeak, ttsStop, ttsIsSpeaking, markdownToPlain } from '@/lib/tts';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -91,6 +94,26 @@ export default function RepoDetailPage() {
   const [readme, setReadme] = useState<string>('');
   // README 在仓库中的真实路径（Issue #21：用于解析正文里的相对链接/图片）
   const [readmePath, setReadmePath] = useState<string>('');
+  // 朗读 README：Android 走系统 TTS，浏览器走 Web Speech
+  const [ttsOn, setTtsOn] = useState(false);
+  useEffect(() => {
+    if (!ttsOn) return;
+    const timer = window.setInterval(() => {
+      if (!ttsIsSpeaking()) setTtsOn(false);
+    }, 800);
+    return () => window.clearInterval(timer);
+  }, [ttsOn]);
+  const handleReadAloud = () => {
+    if (ttsOn) {
+      ttsStop();
+      setTtsOn(false);
+      return;
+    }
+    const text = [repo?.full_name, repo?.description, markdownToPlain(readme)]
+      .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+      .join('。');
+    if (ttsSpeak(text)) setTtsOn(true);
+  };
   const [commits, setCommits] = useState<GitHubCommit[]>([]);
   const [languages, setLanguages] = useState<Record<string, number>>({});
   const [starred, setStarred] = useState(false);
@@ -608,6 +631,18 @@ export default function RepoDetailPage() {
         <TabsContent value="readme">
           <Card className="bg-card border-border">
             <CardContent className="p-6">
+              <div className="mb-3 flex items-center justify-end">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={handleReadAloud}
+                  disabled={!readme}
+                  className="gap-1.5"
+                >
+                  {ttsOn ? <Square className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                  {ttsOn ? i18n.t('停止') : i18n.t('朗读')}
+                </Button>
+              </div>
               {readme ? (
                 <MarkdownRenderer
                   content={readme}
