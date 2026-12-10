@@ -313,7 +313,8 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 ensureTts()
                 if (ttsReady) {
-                    runCatching { tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "gm-tts") }
+                    applyTtsLanguage(text)
+                    speakInChunks(text)
                 } else {
                     pendingTtsText = text
                 }
@@ -1632,7 +1633,8 @@ class MainActivity : AppCompatActivity() {
                 }
                 pendingTtsText?.let { text ->
                     pendingTtsText = null
-                    runCatching { tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "gm-tts") }
+                    applyTtsLanguage(text)
+                    speakInChunks(text)
                 }
             } else {
                 // 初始化失败：释放掉，下次点击可以重试，并明确告诉用户原因
@@ -1646,6 +1648,53 @@ class MainActivity : AppCompatActivity() {
                     Toast.LENGTH_LONG
                 ).show()
             }
+        }
+    }
+
+    /**
+     * 按文本内容选朗读语言：有中文就用中文引擎，纯英文用英文引擎。
+     * 之前固定中文引擎，英文内容有的引擎会直接不出声。
+     */
+    private fun applyTtsLanguage(text: String) {
+        val hasCjk = text.any { it.code in 0x4E00..0x9FFF }
+        val locale = if (hasCjk) Locale.SIMPLIFIED_CHINESE else Locale.ENGLISH
+        val result = runCatching { tts?.setLanguage(locale) }
+            .getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+        if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
+            runCatching { tts?.setLanguage(Locale.getDefault()) }
+        }
+    }
+
+    /**
+     * 分段朗读。TextToSpeech 单次输入上限约 4000 字符，
+     * 长 README 一次性丢进去有的引擎直接不念，所以按句子切成小段排队。
+     */
+    private fun speakInChunks(text: String) {
+        val engine = tts ?: return
+        val limit = (runCatching { TextToSpeech.getMaxSpeechInputLength() }
+            .getOrDefault(4000) - 200).coerceAtLeast(400)
+        if (text.length <= limit) {
+            runCatching { engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "gm-tts") }
+            return
+        }
+        var index = 0
+        var first = true
+        while (index < text.length) {
+            var end = (index + limit).coerceAtMost(text.length)
+            if (end < text.length) {
+                val window = text.substring(index, end)
+                val cut = window.indexOfLast { c ->
+                    c == '。' || c == '！' || c == '？' || c == '；' || c == '\n' || c == '.' || c == '!'
+                }
+                if (cut > window.length / 2) end = index + cut + 1
+            }
+            val chunk = text.substring(index, end).trim()
+            if (chunk.isNotEmpty()) {
+                val mode = if (first) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+                runCatching { engine.speak(chunk, mode, null, "gm-tts-$index") }
+                first = false
+            }
+            index = end
         }
     }
 

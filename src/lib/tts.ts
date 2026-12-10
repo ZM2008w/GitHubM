@@ -110,3 +110,38 @@ export function markdownToPlain(markdown: string): string {
   text = text.replace(/\n{3,}/g, '\n\n');
   return text.trim();
 }
+
+/**
+ * 取元素里"屏幕上实际显示的文字"，用于朗读。
+ *
+ * 为什么这么做：页面被翻译成中文后，变的是 DOM 里的文本节点，
+ * 源 Markdown 还是英文。读 DOM 就能读到译文（Via 浏览器就是这个思路：念你看到的字）。
+ * 代码块、行内代码、按钮、图标跳过，念出来没意义还很长。
+ */
+export function extractVisibleText(root: HTMLElement | null | undefined): string {
+  if (!root || typeof document === 'undefined') return '';
+  const skip = new Set([
+    'PRE', 'CODE', 'BUTTON', 'SVG', 'STYLE', 'SCRIPT',
+    'TEXTAREA', 'INPUT', 'NOSCRIPT', 'KBD', 'IMG',
+  ]);
+  const parts: string[] = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode(node: Node) {
+      let parent: Node | null = node.parentNode;
+      while (parent && parent !== root) {
+        if (parent.nodeType === 1 && skip.has((parent as Element).tagName)) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        parent = parent.parentNode;
+      }
+      return NodeFilter.FILTER_ACCEPT;
+    },
+  });
+  let current: Node | null = walker.nextNode();
+  while (current) {
+    const text = (current.textContent || '').replace(/\s+/g, ' ').trim();
+    if (text) parts.push(text);
+    current = walker.nextNode();
+  }
+  return parts.join(' ').replace(/\s+/g, ' ').trim();
+}

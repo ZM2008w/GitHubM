@@ -1,6 +1,6 @@
 // 仓库详情页
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate, useSearchParams, useLocation } from 'react-router-dom';
 import {
   Star,
@@ -32,7 +32,7 @@ import {
   Volume2,
   Square,
 } from 'lucide-react';
-import { ttsSpeak, ttsStop, ttsIsSpeaking, markdownToPlain } from '@/lib/tts';
+import { ttsSpeak, ttsStop, ttsIsSpeaking, markdownToPlain, extractVisibleText } from '@/lib/tts';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -96,6 +96,9 @@ export default function RepoDetailPage() {
   const [readmePath, setReadmePath] = useState<string>('');
   // 朗读 README：Android 走系统 TTS，浏览器走 Web Speech
   const [ttsOn, setTtsOn] = useState(false);
+  // README 渲染容器：朗读取这里「屏幕上实际显示的文字」，
+  // 页面翻译成中文后这里就是中文，读出来也是中文（和 Via 浏览器的做法一致）
+  const readmeRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (!ttsOn) return;
     const timer = window.setInterval(() => {
@@ -109,7 +112,10 @@ export default function RepoDetailPage() {
       setTtsOn(false);
       return;
     }
-    const text = [repo?.full_name, repo?.description, markdownToPlain(readme)]
+    // 优先读渲染后的可见文字（翻译插件改的就是 DOM 文本），取不到再退回源 Markdown
+    const visible = extractVisibleText(readmeRef.current);
+    const body = visible || markdownToPlain(readme);
+    const text = [repo?.full_name, body]
       .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
       .join('。');
     if (ttsSpeak(text)) setTtsOn(true);
@@ -644,15 +650,17 @@ export default function RepoDetailPage() {
                 </Button>
               </div>
               {readme ? (
-                <MarkdownRenderer
-                  content={readme}
-                  repoContext={{
-                    owner: owner!,
-                    repo: repoName!,
-                    ref: repo?.default_branch,
-                    path: readmePath || 'README.md',
-                  }}
-                />
+                <div ref={readmeRef}>
+                  <MarkdownRenderer
+                    content={readme}
+                    repoContext={{
+                      owner: owner!,
+                      repo: repoName!,
+                      ref: repo?.default_branch,
+                      path: readmePath || 'README.md',
+                    }}
+                  />
+                </div>
               ) : (
                 <div className="text-center py-8 text-muted-foreground">
                   <Code className="w-10 h-10 mx-auto mb-3" />
