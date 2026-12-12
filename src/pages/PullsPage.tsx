@@ -147,12 +147,12 @@ function PullList({ owner, repo, stateFilter, sortField, cacheKey }: {
           <ChevronRight className="w-3 h-3" />
           <button type="button" className="hover:text-accent transition-colors" onClick={() => navigate(`/repos/${owner}/${repo}`)}>{owner}/{repo}</button>
           <ChevronRight className="w-3 h-3" />
-          <span className="text-foreground">Pull Requests</span>
+          <span className="text-foreground">{i18n.t('拉取请求')}</span>
         </div>
 
         {/* 页头 */}
         <div className="flex items-center justify-between gap-3">
-          <h1 className="text-xl font-bold text-foreground">Pull Requests</h1>
+          <h1 className="text-xl font-bold text-foreground">{i18n.t('拉取请求')}</h1>
           <Button className="bg-primary text-primary-foreground hover:bg-primary/90 shrink-0" onClick={() => navigate(`${pullsPath}/new`, { state: { fromList } })}>
             <Plus className="w-4 h-4 mr-1.5" />{i18n.t('新建 PR')}
           </Button>
@@ -196,7 +196,7 @@ function PullList({ owner, repo, stateFilter, sortField, cacheKey }: {
           <Button type="submit" variant="outline" disabled={!canJump} className="shrink-0 gap-1.5"><ArrowRight className="h-4 w-4" />{i18n.t('打开 PR')}</Button>
         </form>
       </div>
-      <PageScrollArea className="space-y-4 lg:pb-1" role="region" aria-label={"Pull Requests"} tabIndex={0}>
+      <PageScrollArea className="space-y-4 lg:pb-1" role="region" aria-label={i18n.t('拉取请求')} tabIndex={0}>
         {/* PR 列表 */}
         <div className="bg-card border border-border rounded-lg overflow-hidden">
           {loading && !snapshot ? (

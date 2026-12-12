@@ -736,7 +736,7 @@ function PrDiff({ owner, repo, number }: { owner: string; repo: string; number: 
           <ChevronRight className="w-3 h-3" />
           <button type="button" className="hover:text-accent" onClick={() => navigate(`/repos/${owner}/${repo}`)}>{owner}/{repo}</button>
           <ChevronRight className="w-3 h-3" />
-          <button type="button" className="hover:text-accent" onClick={() => navigate(`/repos/${owner}/${repo}/pulls`)}>Pull Requests</button>
+          <button type="button" className="hover:text-accent" onClick={() => navigate(`/repos/${owner}/${repo}/pulls`)}>{i18n.t('拉取请求')}</button>
           <ChevronRight className="w-3 h-3" />
           <Link to={detailPath} className="hover:text-accent">#{pr.number}</Link>
           <ChevronRight className="w-3 h-3" />

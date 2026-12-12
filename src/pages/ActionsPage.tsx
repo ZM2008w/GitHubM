@@ -1434,9 +1434,9 @@ export default function ActionsPage() {
           <button type="button" className="hover:text-accent" onClick={() => navigate(`/repos/${owner}/${repo}`)}>{owner}/{repo}</button>
           <ChevronRight className="w-3 h-3" />
           {selectedRun ? (
-            <button type="button" className="text-muted-foreground hover:text-accent" onClick={closeRunDetail}>Actions</button>
+            <button type="button" className="text-muted-foreground hover:text-accent" onClick={closeRunDetail}>{i18n.t('自动任务')}</button>
           ) : (
-            <span className="text-foreground">Actions</span>
+            <span className="text-foreground">{i18n.t('自动任务')}</span>
           )}
           {selectedRun && (
             <>

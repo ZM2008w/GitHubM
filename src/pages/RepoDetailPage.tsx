@@ -553,7 +553,7 @@ export default function RepoDetailPage() {
         {repo.license && (
           <div className="flex items-center gap-1 text-xs text-muted-foreground">
             <Tag className="w-3.5 h-3.5" />
-            {repo.license.spdx_id}
+            {i18n.t('许可')} {repo.license.spdx_id}
           </div>
         )}
       </div>
@@ -567,18 +567,18 @@ export default function RepoDetailPage() {
           // ── 前列：管理入口（仅 owner）──
           { label: i18n.t('Pages 部署'),      icon: Globe,          path: 'pages',         count: null,                   ownerOnly: true  },
           // ── 核心协作功能（所有人可见）──
-          { label: 'Issues',          icon: AlertCircle,    path: 'issues',        count: repo.open_issues_count, ownerOnly: false },
-          { label: 'Pull Requests',   icon: GitPullRequest, path: 'pulls',         count: openPulls?.repository === `${owner}/${repoName}` ? openPulls.count : null, ownerOnly: false },
+          { label: i18n.t('议题'),        icon: AlertCircle,    path: 'issues',        count: repo.open_issues_count, ownerOnly: false },
+          { label: i18n.t('拉取请求'),    icon: GitPullRequest, path: 'pulls',         count: openPulls?.repository === `${owner}/${repoName}` ? openPulls.count : null, ownerOnly: false },
           { label: i18n.t('提交历史'),        icon: Clock,          path: 'commits',       count: null,                   ownerOnly: false },
           { label: isOwner ? i18n.t('分支管理') : i18n.t('分支浏览'), icon: GitBranch, path: 'branches', count: null,             ownerOnly: false },
-          { label: 'Actions',         icon: Play,           path: 'actions',       count: null,                   ownerOnly: false },
+          { label: i18n.t('自动任务'),    icon: Play,           path: 'actions',       count: null,                   ownerOnly: false },
           // ── 管理功能（仅 owner）──
           { label: i18n.t('协作者'),          icon: Users,          path: 'collaborators', count: null,                   ownerOnly: true  },
           { label: i18n.t('上传文件'),        icon: Upload,         path: 'upload',        count: null,                   ownerOnly: true  },
           // ── 社区功能（所有人可见）──
-          { label: 'Discussions',     icon: MessageCircle,  path: 'discussions',   count: null,                   ownerOnly: false },
-          { label: 'Wiki',            icon: BookOpen,       path: 'wiki',          count: null,                   ownerOnly: false },
-          { label: 'Projects',        icon: LayoutGrid,     path: 'projects',      count: null,                   ownerOnly: false },
+          { label: i18n.t('讨论板块'),      icon: MessageCircle,  path: 'discussions',   count: null,                   ownerOnly: false },
+          { label: i18n.t('共享文档'),    icon: BookOpen,       path: 'wiki',          count: null,                   ownerOnly: false },
+          { label: i18n.t('项目'),        icon: LayoutGrid,     path: 'projects',      count: null,                   ownerOnly: false },
         ] as Array<{ label: string; icon: React.ElementType; path: string; count: number | null; ownerOnly: boolean }>)
           .filter((item) => !item.ownerOnly || isOwner)
           .map((item) => {

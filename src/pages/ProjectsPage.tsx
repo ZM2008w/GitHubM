@@ -234,7 +234,7 @@ export default function ProjectsPage() {
         <ChevronRight className="w-3 h-3" />
         <button type="button" className="hover:text-accent" onClick={() => navigate(`/repos/${owner}/${repo}`)}>{owner}/{repo}</button>
         <ChevronRight className="w-3 h-3" />
-        <span className="text-foreground">Projects</span>
+        <span className="text-foreground">{i18n.t('项目')}</span>
       </div>
 
       <div className="flex items-center justify-between flex-wrap gap-3">

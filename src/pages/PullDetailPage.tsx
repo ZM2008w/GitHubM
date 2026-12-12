@@ -333,7 +333,7 @@ function PullDetail({ owner, repo, number }: { owner: string; repo: string; numb
             <ChevronRight className="w-3 h-3" />
             <button type="button" className="hover:text-accent" onClick={() => navigate(`/repos/${owner}/${repo}`)}>{owner}/{repo}</button>
             <ChevronRight className="w-3 h-3" />
-            <button type="button" className="hover:text-accent" onClick={() => backFromDetail ? navigate(-1) : navigate(pullsPath)}>Pull Requests</button>
+            <button type="button" className="hover:text-accent" onClick={() => backFromDetail ? navigate(-1) : navigate(pullsPath)}>{i18n.t('拉取请求')}</button>
             <ChevronRight className="w-3 h-3" />
             <span className="text-foreground">#{pr.number}</span>
           </div>

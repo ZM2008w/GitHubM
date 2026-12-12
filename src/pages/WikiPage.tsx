@@ -26,7 +26,7 @@ export default function WikiPage() {
         <ChevronRight className="w-3 h-3" />
         <button type="button" className="hover:text-accent" onClick={() => navigate(`/repos/${owner}/${repo}`)}>{owner}/{repo}</button>
         <ChevronRight className="w-3 h-3" />
-        <span className="text-foreground">Wiki</span>
+        <span className="text-foreground">{i18n.t('共享文档')}</span>
       </div>
 
       <div className="flex items-center justify-between flex-wrap gap-3 shrink-0">

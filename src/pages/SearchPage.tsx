@@ -313,15 +313,26 @@ function EmptyRepoResult({
 function SearchRepoContextMenu({ repo, children }: { repo: GitHubRepo; children: React.ReactNode }) {
   const navigate = useNavigate();
 
+  const [starred, setStarred] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    checkStarred(repo.owner.login, repo.name)
+      .then((v) => { if (alive) setStarred(v); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [repo.owner.login, repo.name]);
+
   const handleToggleStar = async () => {
     try {
-      const starred = await checkStarred(repo.owner.login, repo.name);
-      if (starred) {
+      const now = await checkStarred(repo.owner.login, repo.name);
+      if (now) {
         await unstarRepo(repo.owner.login, repo.name);
-        toast.success(`已取消 ${repo.name} 的 Star`);
+        toast.success(`已取消 ${repo.name} 的收藏`);
+        setStarred(false);
       } else {
         await starRepo(repo.owner.login, repo.name);
-        toast.success(`已为 ${repo.name} 加 Star ⭐`);
+        toast.success(`已收藏 ${repo.name}`);
+        setStarred(true);
       }
     } catch { toast.error(i18n.t('操作失败')); }
   };
@@ -357,7 +368,7 @@ function SearchRepoContextMenu({ repo, children }: { repo: GitHubRepo; children:
           <GitPullRequest className="w-3.5 h-3.5 mr-2" />{i18n.t('查看 Pull Requests')}</ContextMenuItem>
         <ContextMenuSeparator className="bg-border" />
         <ContextMenuItem className="text-foreground cursor-pointer text-sm" onClick={(e) => { e.stopPropagation(); handleToggleStar(); }}>
-          <Star className="w-3.5 h-3.5 mr-2" />{i18n.t('Star / 取消 Star')}</ContextMenuItem>
+          <Star className="w-3.5 h-3.5 mr-2" />{starred ? i18n.t('已收藏仓库') : i18n.t('收藏仓库')}</ContextMenuItem>
         <ContextMenuItem className="text-foreground cursor-pointer text-sm" onClick={(e) => { e.stopPropagation(); handleFork(); }}>
           <GitFork className="w-3.5 h-3.5 mr-2" />{i18n.t('Fork 仓库')}</ContextMenuItem>
         <ContextMenuSeparator className="bg-border" />

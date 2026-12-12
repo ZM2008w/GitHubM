@@ -157,12 +157,12 @@ export default function IssuesPage() {
           <ChevronRight className="w-3 h-3" />
           <button type="button" className="hover:text-accent transition-colors" onClick={() => navigate(`/repos/${owner}/${repo}`)}>{owner}/{repo}</button>
           <ChevronRight className="w-3 h-3" />
-          <span className="text-foreground">Issues</span>
+          <span className="text-foreground">{i18n.t('议题')}</span>
         </div>
 
         {/* 页头 */}
         <div className="flex items-center justify-between gap-4">
-          <h1 className="text-xl font-bold text-foreground">Issues</h1>
+          <h1 className="text-xl font-bold text-foreground">{i18n.t('议题')}</h1>
           <Button className="bg-primary text-primary-foreground hover:bg-primary/90" onClick={() => navigate(`/repos/${owner}/${repo}/issues/new`)}>
             <Plus className="w-4 h-4 mr-2" />
             {i18n.t('新建 Issue')}

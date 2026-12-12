@@ -373,7 +373,7 @@ export default function DiscussionsPage() {
         <ChevronRight className="w-3 h-3" />
         <button type="button" className="hover:text-accent transition-colors" onClick={() => navigate(`/repos/${owner}/${repo}`)}>{owner}/{repo}</button>
         <ChevronRight className="w-3 h-3" />
-        <span className="text-foreground">Discussions</span>
+        <span className="text-foreground">{i18n.t('讨论板块')}</span>
       </div>
 
       {/* 页头 */}

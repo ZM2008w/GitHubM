@@ -552,7 +552,7 @@ export default function IssueDetailPage() {
             <ChevronRight className="w-3 h-3" />
             <button type="button" className="hover:text-accent transition-colors" onClick={() => navigate(`/repos/${owner}/${repo}`)}>{owner}/{repo}</button>
             <ChevronRight className="w-3 h-3" />
-            <button type="button" className="hover:text-accent transition-colors" onClick={() => navigate(`/repos/${owner}/${repo}/issues`)}>Issues</button>
+            <button type="button" className="hover:text-accent transition-colors" onClick={() => navigate(`/repos/${owner}/${repo}/issues`)}>{i18n.t('议题')}</button>
             <ChevronRight className="w-3 h-3" />
             <span className="text-foreground">#{issue.number}</span>
           </div>
