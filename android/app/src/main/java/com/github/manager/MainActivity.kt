@@ -34,6 +34,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.addCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
@@ -178,17 +179,18 @@ class MainActivity : AppCompatActivity() {
     private var pendingDownloadFileName: String = ""
     private var pendingDownloadToken: String = ""
     private var pendingDownloadProxy: String = ""
+    private var pendingDownloadUseAb: Boolean = false
 
     private val writeStoragePermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
             Toast.makeText(this, "准备加速下载：$pendingDownloadFileName", Toast.LENGTH_SHORT).show()
-            startDownloadService(pendingDownloadUrl, pendingDownloadFileName, pendingDownloadToken, pendingDownloadProxy)
+            startDownloadService(pendingDownloadUrl, pendingDownloadFileName, pendingDownloadToken, pendingDownloadProxy, pendingDownloadUseAb)
         } else {
             Toast.makeText(this, "存储权限被拒绝，无法保存文件", Toast.LENGTH_LONG).show()
         }
-        pendingDownloadUrl = ""; pendingDownloadFileName = ""; pendingDownloadToken = ""; pendingDownloadProxy = ""
+        pendingDownloadUrl = ""; pendingDownloadFileName = ""; pendingDownloadToken = ""; pendingDownloadProxy = ""; pendingDownloadUseAb = false
     }
 
     // ── 通知权限 ────────────────────────────────────────────────
@@ -1896,6 +1898,20 @@ class MainActivity : AppCompatActivity() {
     // ── 下载流程 ────────────────────────────────────────────────────
 
     private fun checkStoragePermissionAndDownload(url: String, fileName: String, token: String, proxyUrl: String = "") {
+        if (!FastDownloader.isAbDownloaderInstalled(this)) {
+            proceedWithDownload(url, fileName, token, proxyUrl, useAb = false)
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("选择下载器")
+            .setItems(arrayOf("AB 下载器（多线程）", "GitHubM 自带下载")) { _, which ->
+                proceedWithDownload(url, fileName, token, proxyUrl, useAb = which == 0)
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun proceedWithDownload(url: String, fileName: String, token: String, proxyUrl: String, useAb: Boolean) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -1910,23 +1926,25 @@ class MainActivity : AppCompatActivity() {
                 pendingDownloadFileName = fileName
                 pendingDownloadToken = token
                 pendingDownloadProxy = proxyUrl
+                pendingDownloadUseAb = useAb
                 writeStoragePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
                 return
             }
         }
         
-        Toast.makeText(this, "准备加速下载：$fileName", Toast.LENGTH_SHORT).show()
-        startDownloadService(url, fileName, token, proxyUrl)
+        Toast.makeText(this, if (useAb) "正在交给 AB 下载器：$fileName" else "准备下载：$fileName", Toast.LENGTH_SHORT).show()
+        startDownloadService(url, fileName, token, proxyUrl, useAb)
     }
 
     /** 启动前台下载服务，确保 APP 退到后台后下载不中断 */
-    private fun startDownloadService(url: String, fileName: String, token: String, proxyUrl: String) {
+    private fun startDownloadService(url: String, fileName: String, token: String, proxyUrl: String, useAb: Boolean = false) {
         val intent = Intent(this, DownloadService::class.java).apply {
             action = DownloadService.ACTION_START
             putExtra("url", url)
             putExtra("fileName", fileName)
             putExtra("token", token)
             putExtra("proxyUrl", proxyUrl)
+            putExtra("downloader", if (useAb) "ab" else "builtin")
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             startForegroundService(intent)

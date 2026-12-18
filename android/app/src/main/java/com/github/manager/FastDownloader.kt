@@ -39,28 +39,41 @@ object FastDownloader {
         originalUrl: String,
         fileName: String,
         originalToken: String,
-        proxyUrl: String = ""
+        proxyUrl: String = "",
+        useAb: Boolean = false
     ) = withContext(Dispatchers.IO) {
         val safeFileName = fileName
             .replace(Regex("[/\\\\:*?\"<>|]"), "_")
             .trim()
             .takeIf { it.isNotBlank() } ?: "download_${System.currentTimeMillis()}"
 
-        // 装了 AB 下载器就交给它下载（多线程分片），没装或调起失败再走自带下载
-        if (isAbDownloaderInstalled(context)) {
-            val abUrl = runCatching {
-                resolve(
-                    originalUrl,
-                    originalToken,
-                    proxyUrl.isNotBlank() && proxyUrl != originalUrl,
-                    safeFileName
-                ).url
-            }.getOrNull()
+        // 用户选择了 AB 下载器才交给它；未安装或调起失败则走自带下载
+        if (useAb && isAbDownloaderInstalled(context)) {
+            val needResolve = originalUrl.startsWith("https://api.github.com/") ||
+                (originalToken.isNotBlank() && (
+                    originalUrl.startsWith("https://raw.githubusercontent.com/") ||
+                    originalUrl.startsWith("https://codeload.github.com/")
+                ))
+            val abUrl = when {
+                proxyUrl.isNotBlank() && proxyUrl != originalUrl -> proxyUrl
+                !needResolve -> originalUrl
+                else -> {
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(context, "正在解析下载地址，马上交给 AB…", Toast.LENGTH_SHORT).show()
+                    }
+                    runCatching {
+                        resolve(originalUrl, originalToken, false, safeFileName).url
+                    }.getOrNull()
+                }
+            }
             if (!abUrl.isNullOrBlank() && launchAbDownloader(context, abUrl)) {
                 withContext(Dispatchers.Main) {
                     Toast.makeText(context, "已交给 AB 下载器：$safeFileName", Toast.LENGTH_SHORT).show()
                 }
                 return@withContext
+            }
+            withContext(Dispatchers.Main) {
+                Toast.makeText(context, "调起 AB 失败，改用自带下载", Toast.LENGTH_SHORT).show()
             }
         }
 
@@ -313,7 +326,7 @@ object FastDownloader {
 
     private val abDownloaderPackages = listOf("com.abdownloadmanager", "com.abdownloadmanager.android")
 
-    private fun isAbDownloaderInstalled(context: Context): Boolean {
+    fun isAbDownloaderInstalled(context: Context): Boolean {
         val pm = context.packageManager
         return abDownloaderPackages.any { pkg ->
             runCatching {

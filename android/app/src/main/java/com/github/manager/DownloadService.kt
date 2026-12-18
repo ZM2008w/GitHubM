@@ -117,6 +117,7 @@ class DownloadService : Service() {
         val fileName = intent.getStringExtra("fileName") ?: return
         val token    = intent.getStringExtra("token")    ?: ""
         val proxyUrl = intent.getStringExtra("proxyUrl") ?: ""
+        val downloader = intent.getStringExtra("downloader") ?: "builtin"
 
         // 如果该文件已经在下载中，忽略重复请求
         if (activeJobs[fileName]?.isActive == true) return
@@ -126,7 +127,7 @@ class DownloadService : Service() {
 
         val job = serviceScope.launch {
             try {
-                FastDownloader.download(applicationContext, url, fileName, token, proxyUrl)
+                FastDownloader.download(applicationContext, url, fileName, token, proxyUrl, downloader == "ab")
             } finally {
                 activeJobs.remove(fileName)
                 // 没有活跃任务时：释放唤醒锁 + 自动停止服务
