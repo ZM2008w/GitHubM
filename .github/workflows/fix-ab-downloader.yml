@@ -1,0 +1,127 @@
+# 修正交给 AB 下载器的包名和 Intent：按 Via 浏览器的方式显式调起 AB 的 AddDownloadActivity
+name: 修复 GitHubM 调用 AB 下载器
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  patch:
+    name: 修正 AB 下载器调用
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 应用补丁
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > /tmp/githubm-ab-fix.patch <<'PATCH_EOF'
+          diff --git a/android/app/src/main/AndroidManifest.xml b/android/app/src/main/AndroidManifest.xml
+          index 2948e73..85f7438 100644
+          --- a/android/app/src/main/AndroidManifest.xml
+          +++ b/android/app/src/main/AndroidManifest.xml
+          @@ -49,6 +49,7 @@
+                       <action android:name="android.intent.action.TTS_SERVICE" />
+                   </intent>
+                   <!-- AB 下载器：用于把下载交给它多线程加速 -->
+          +        <package android:name="com.abdownloadmanager" />
+                   <package android:name="com.abdownloadmanager.android" />
+               </queries>
+           
+          diff --git a/android/app/src/main/java/com/github/manager/FastDownloader.kt b/android/app/src/main/java/com/github/manager/FastDownloader.kt
+          index 1a798ae..b92500a 100644
+          --- a/android/app/src/main/java/com/github/manager/FastDownloader.kt
+          +++ b/android/app/src/main/java/com/github/manager/FastDownloader.kt
+          @@ -4,6 +4,7 @@ import android.Manifest
+           import android.app.NotificationChannel
+           import android.app.NotificationManager
+           import android.app.PendingIntent
+          +import android.content.ComponentName
+           import android.content.ContentValues
+           import android.content.Context
+           import android.content.Intent
+          @@ -310,20 +311,34 @@ object FastDownloader {
+               private class RangeNotSupported : IOException()
+               private class InvalidResponse(message: String) : IOException(message)
+           
+          -    private fun isAbDownloaderInstalled(context: Context): Boolean = runCatching {
+          -        context.packageManager.getPackageInfo("com.abdownloadmanager.android", 0)
+          -        true
+          -    }.getOrDefault(false)
+          +    private val abDownloaderPackages = listOf("com.abdownloadmanager", "com.abdownloadmanager.android")
+           
+          -    private fun launchAbDownloader(context: Context, url: String): Boolean = runCatching {
+          -        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+          -            setPackage("com.abdownloadmanager.android")
+          -            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+          -            putExtra(Intent.EXTRA_TEXT, url)
+          +    private fun isAbDownloaderInstalled(context: Context): Boolean {
+          +        val pm = context.packageManager
+          +        return abDownloaderPackages.any { pkg ->
+          +            runCatching {
+          +                pm.getPackageInfo(pkg, 0)
+          +                true
+          +            }.getOrDefault(false)
+                   }
+          -        context.startActivity(intent)
+          -        true
+          -    }.getOrDefault(false)
+          +    }
+          +
+          +    private fun launchAbDownloader(context: Context, url: String): Boolean {
+          +        // 和 Via 浏览器调起 AB 下载器的方式一致：显式 Component + ACTION_SEND 纯文本链接
+          +        for (pkg in abDownloaderPackages) {
+          +            val intent = Intent(Intent.ACTION_SEND).apply {
+          +                type = "text/plain"
+          +                putExtra(Intent.EXTRA_TEXT, url)
+          +                component = ComponentName(
+          +                    pkg,
+          +                    "com.abdownloadmanager.android.pages.add.AddDownloadActivity"
+          +                )
+          +                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+          +            }
+          +            if (runCatching { context.startActivity(intent) }.isSuccess) return true
+          +        }
+          +        return false
+          +    }
+           
+               private fun connection(url: String, token: String, proxy: Boolean = false): HttpURLConnection {
+                   val target = URL(url)
+          PATCH_EOF
+
+          if git apply --reverse --check /tmp/githubm-ab-fix.patch >/dev/null 2>&1; then
+            echo "补丁已经应用过，跳过"
+            exit 0
+          fi
+
+          git apply --check /tmp/githubm-ab-fix.patch
+          git apply /tmp/githubm-ab-fix.patch
+
+      - name: 检查改动
+        shell: bash
+        run: |
+          set -euo pipefail
+          git --no-pager diff --stat
+
+      - name: 提交并推送
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "没有改动，可能已经改过了"
+            exit 0
+          fi
+          git commit -m "修正调用 AB 下载器：包名 com.abdownloadmanager，ACTION_SEND 显式调起"
+          git push origin HEAD || {
+            echo "::error::推送失败：Settings → Actions → General → Workflow permissions 改成 Read and write permissions 后重跑"
+            exit 1
+          }
