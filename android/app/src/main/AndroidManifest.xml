@@ -49,6 +49,7 @@
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
         <!-- AB 下载器：用于把下载交给它多线程加速 -->
+        <package android:name="com.abdownloadmanager" />
         <package android:name="com.abdownloadmanager.android" />
     </queries>
 

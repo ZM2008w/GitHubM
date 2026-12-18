@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ComponentName
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -310,20 +311,34 @@ object FastDownloader {
     private class RangeNotSupported : IOException()
     private class InvalidResponse(message: String) : IOException(message)
 
-    private fun isAbDownloaderInstalled(context: Context): Boolean = runCatching {
-        context.packageManager.getPackageInfo("com.abdownloadmanager.android", 0)
-        true
-    }.getOrDefault(false)
+    private val abDownloaderPackages = listOf("com.abdownloadmanager", "com.abdownloadmanager.android")
 
-    private fun launchAbDownloader(context: Context, url: String): Boolean = runCatching {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-            setPackage("com.abdownloadmanager.android")
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            putExtra(Intent.EXTRA_TEXT, url)
+    private fun isAbDownloaderInstalled(context: Context): Boolean {
+        val pm = context.packageManager
+        return abDownloaderPackages.any { pkg ->
+            runCatching {
+                pm.getPackageInfo(pkg, 0)
+                true
+            }.getOrDefault(false)
         }
-        context.startActivity(intent)
-        true
-    }.getOrDefault(false)
+    }
+
+    private fun launchAbDownloader(context: Context, url: String): Boolean {
+        // 和 Via 浏览器调起 AB 下载器的方式一致：显式 Component + ACTION_SEND 纯文本链接
+        for (pkg in abDownloaderPackages) {
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, url)
+                component = ComponentName(
+                    pkg,
+                    "com.abdownloadmanager.android.pages.add.AddDownloadActivity"
+                )
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (runCatching { context.startActivity(intent) }.isSuccess) return true
+        }
+        return false
+    }
 
     private fun connection(url: String, token: String, proxy: Boolean = false): HttpURLConnection {
         val target = URL(url)
