@@ -45,6 +45,24 @@ object FastDownloader {
             .trim()
             .takeIf { it.isNotBlank() } ?: "download_${System.currentTimeMillis()}"
 
+        // 装了 AB 下载器就交给它下载（多线程分片），没装或调起失败再走自带下载
+        if (isAbDownloaderInstalled(context)) {
+            val abUrl = runCatching {
+                resolve(
+                    originalUrl,
+                    originalToken,
+                    proxyUrl.isNotBlank() && proxyUrl != originalUrl,
+                    safeFileName
+                ).url
+            }.getOrNull()
+            if (!abUrl.isNullOrBlank() && launchAbDownloader(context, abUrl)) {
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(context, "已交给 AB 下载器：$safeFileName", Toast.LENGTH_SHORT).show()
+                }
+                return@withContext
+            }
+        }
+
         val notificationManager = NotificationManagerCompat.from(context)
         val channelId = "fast_download_channel"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -291,6 +309,21 @@ object FastDownloader {
 
     private class RangeNotSupported : IOException()
     private class InvalidResponse(message: String) : IOException(message)
+
+    private fun isAbDownloaderInstalled(context: Context): Boolean = runCatching {
+        context.packageManager.getPackageInfo("com.abdownloadmanager.android", 0)
+        true
+    }.getOrDefault(false)
+
+    private fun launchAbDownloader(context: Context, url: String): Boolean = runCatching {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            setPackage("com.abdownloadmanager.android")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra(Intent.EXTRA_TEXT, url)
+        }
+        context.startActivity(intent)
+        true
+    }.getOrDefault(false)
 
     private fun connection(url: String, token: String, proxy: Boolean = false): HttpURLConnection {
         val target = URL(url)
