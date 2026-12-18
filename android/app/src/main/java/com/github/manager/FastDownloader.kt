@@ -383,6 +383,10 @@ object FastDownloader {
         }
     }
 
+    /** 供前台 Activity 在调起 AB 前解析 GitHub API 链接（带 Token 跟随 302） */
+    fun resolveDownloadUrl(url: String, token: String, fileName: String): String =
+        resolve(url, token, false, fileName).url
+
     private fun resolve(originalUrl: String, token: String, proxy: Boolean, fileName: String): DownloadSource {
         var url = originalUrl
         var activeToken = token
