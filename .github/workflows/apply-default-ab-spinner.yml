@@ -1,0 +1,198 @@
+# GitHubM 默认使用 AB 下载器；解析 Actions 产物地址时显示转圈加载弹窗
+name: 默认 AB 下载并显示解析进度
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  patch:
+    name: 应用默认 AB 与解析转圈补丁
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 应用补丁
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > /tmp/githubm-ab-spinner.patch <<'PATCH_EOF'
+          diff --git a/android/app/src/main/java/com/github/manager/FastDownloader.kt b/android/app/src/main/java/com/github/manager/FastDownloader.kt
+          index 4cec7c4..fb08050 100644
+          --- a/android/app/src/main/java/com/github/manager/FastDownloader.kt
+          +++ b/android/app/src/main/java/com/github/manager/FastDownloader.kt
+          @@ -383,6 +383,10 @@ object FastDownloader {
+                   }
+               }
+           
+          +    /** 供前台 Activity 在调起 AB 前解析 GitHub API 链接（带 Token 跟随 302） */
+          +    fun resolveDownloadUrl(url: String, token: String, fileName: String): String =
+          +        resolve(url, token, false, fileName).url
+          +
+               private fun resolve(originalUrl: String, token: String, proxy: Boolean, fileName: String): DownloadSource {
+                   var url = originalUrl
+                   var activeToken = token
+          diff --git a/android/app/src/main/java/com/github/manager/MainActivity.kt b/android/app/src/main/java/com/github/manager/MainActivity.kt
+          index df1ed11..775fd0a 100644
+          --- a/android/app/src/main/java/com/github/manager/MainActivity.kt
+          +++ b/android/app/src/main/java/com/github/manager/MainActivity.kt
+          @@ -2,6 +2,7 @@ package com.github.manager
+           
+           import android.Manifest
+           import android.annotation.SuppressLint
+          +import android.content.ComponentName
+           import android.content.ContentValues
+           import android.content.Context
+           import android.content.Intent
+          @@ -17,6 +18,7 @@ import android.os.Handler
+           import android.os.Looper
+           import android.provider.MediaStore
+           import android.util.Base64
+          +import android.view.Gravity
+           import android.view.View
+           import android.view.ViewTreeObserver
+           import android.webkit.JavascriptInterface
+          @@ -29,6 +31,7 @@ import android.webkit.WebView
+           import android.webkit.WebViewClient
+           import org.json.JSONArray
+           import org.json.JSONObject
+          +import android.widget.FrameLayout
+           import android.widget.ProgressBar
+           import android.widget.TextView
+           import android.widget.Toast
+          @@ -1898,17 +1901,91 @@ class MainActivity : AppCompatActivity() {
+               // ── 下载流程 ────────────────────────────────────────────────────
+           
+               private fun checkStoragePermissionAndDownload(url: String, fileName: String, token: String, proxyUrl: String = "") {
+          -        if (!FastDownloader.isAbDownloaderInstalled(this)) {
+          +        // 默认就用 AB 下载器；没装 AB 或调起失败才回退到 GitHubM 自带下载
+          +        if (FastDownloader.isAbDownloaderInstalled(this)) {
+          +            handOffToAbFromActivity(url, fileName, token, proxyUrl)
+          +        } else {
+                       proceedWithDownload(url, fileName, token, proxyUrl, useAb = false)
+          +        }
+          +    }
+          +
+          +    /**
+          +     * 由前台 Activity 直接拉起 AB，不能放到后台 Service/applicationContext 里拉起：
+          +     * Android 10+ 后台启动 Activity 会被拦，ColorOS 冻结 AB 时也拉不起。
+          +     */
+          +    private fun handOffToAbFromActivity(url: String, fileName: String, token: String, proxyUrl: String) {
+          +        val useProxy = proxyUrl.isNotBlank() && proxyUrl != url
+          +        val needResolve = !useProxy && (
+          +            url.startsWith("https://api.github.com/") ||
+          +            (token.isNotBlank() && (
+          +                url.startsWith("https://raw.githubusercontent.com/") ||
+          +                url.startsWith("https://codeload.github.com/")
+          +            ))
+          +        )
+          +        if (!needResolve) {
+          +            val abUrl = if (useProxy) proxyUrl else url
+          +            if (startAbDownloader(abUrl)) {
+          +                Toast.makeText(this, "已交给 AB 下载器：$fileName", Toast.LENGTH_SHORT).show()
+          +            } else {
+          +                Toast.makeText(this, "调起 AB 失败，改用自带下载", Toast.LENGTH_SHORT).show()
+          +                proceedWithDownload(url, fileName, token, proxyUrl, useAb = false)
+          +            }
+                       return
+                   }
+          -        AlertDialog.Builder(this)
+          -            .setTitle("选择下载器")
+          -            .setItems(arrayOf("AB 下载器（多线程）", "GitHubM 自带下载")) { _, which ->
+          -                proceedWithDownload(url, fileName, token, proxyUrl, useAb = which == 0)
+          +        val density = resources.displayMetrics.density
+          +        val spinnerSize = (48 * density).toInt()
+          +        val spinnerPad = (24 * density).toInt()
+          +        val spinner = ProgressBar(this).apply {
+          +            isIndeterminate = true
+          +            layoutParams = FrameLayout.LayoutParams(spinnerSize, spinnerSize).apply {
+          +                gravity = Gravity.CENTER
+          +            }
+          +        }
+          +        val spinnerBox = FrameLayout(this).apply {
+          +            setPadding(spinnerPad, spinnerPad, spinnerPad, spinnerPad)
+          +            addView(spinner)
+          +        }
+          +        val loadingDialog = AlertDialog.Builder(this)
+          +            .setTitle("正在解析下载地址")
+          +            .setMessage("马上交给 AB 下载器…")
+          +            .setView(spinnerBox)
+          +            .setCancelable(false)
+          +            .create()
+          +        loadingDialog.show()
+          +        lifecycleScope.launch {
+          +            val finalUrl = try {
+          +                withContext(Dispatchers.IO) {
+          +                    runCatching { FastDownloader.resolveDownloadUrl(url, token, fileName) }.getOrNull()
+          +                }
+          +            } finally {
+          +                runCatching { if (loadingDialog.isShowing) loadingDialog.dismiss() }
+                       }
+          -            .setNegativeButton("取消", null)
+          -            .show()
+          +            if (finalUrl.isNullOrBlank()) {
+          +                Toast.makeText(this@MainActivity, "解析下载地址失败，改用自带下载", Toast.LENGTH_SHORT).show()
+          +                proceedWithDownload(url, fileName, token, proxyUrl, useAb = false)
+          +            } else if (startAbDownloader(finalUrl)) {
+          +                Toast.makeText(this@MainActivity, "已交给 AB 下载器：$fileName", Toast.LENGTH_SHORT).show()
+          +            } else {
+          +                Toast.makeText(this@MainActivity, "调起 AB 失败，改用自带下载", Toast.LENGTH_SHORT).show()
+          +                proceedWithDownload(url, fileName, token, proxyUrl, useAb = false)
+          +            }
+          +        }
+          +    }
+          +
+          +    private fun startAbDownloader(url: String): Boolean {
+          +        for (pkg in listOf("com.abdownloadmanager", "com.abdownloadmanager.android")) {
+          +            val intent = Intent(Intent.ACTION_SEND).apply {
+          +                type = "text/plain"
+          +                putExtra(Intent.EXTRA_TEXT, url)
+          +                component = ComponentName(
+          +                    pkg,
+          +                    "com.abdownloadmanager.android.pages.add.AddDownloadActivity"
+          +                )
+          +                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+          +            }
+          +            if (runCatching { startActivity(intent) }.isSuccess) return true
+          +        }
+          +        return false
+               }
+           
+               private fun proceedWithDownload(url: String, fileName: String, token: String, proxyUrl: String, useAb: Boolean) {
+          PATCH_EOF
+
+          if git apply --reverse --check /tmp/githubm-ab-spinner.patch >/dev/null 2>&1; then
+            echo "补丁已经应用过，跳过"
+            exit 0
+          fi
+
+          git apply --check /tmp/githubm-ab-spinner.patch
+          git apply /tmp/githubm-ab-spinner.patch
+
+      - name: 检查改动
+        shell: bash
+        run: |
+          set -euo pipefail
+          git --no-pager diff --stat
+
+      - name: 提交并推送
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "没有改动，可能已经改过了"
+            exit 0
+          fi
+          git commit -m "默认交给 AB 下载，解析地址时显示转圈弹窗"
+          git push origin HEAD || {
+            echo "::error::推送失败：Settings → Actions → General → Workflow permissions 改成 Read and write permissions 后重跑"
+            exit 1
+          }
