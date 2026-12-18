@@ -12,7 +12,7 @@ import RouteScrollManager from '@/components/system/RouteScrollManager';
 import BuildRunFab from '@/components/BuildRunFab';
 import { routes } from './routes';
 import { useChatViewport } from '@/hooks/use-chat-viewport';
-import { recordVisit, recordGlobalVisit } from '@/lib/visitStats';
+import { enableVisitRecovery, recordVisit, recordGlobalVisit } from '@/lib/visitStats';
 
 // 路由守卫：未登录跳转到 /login
 function RouteGuard({ children }: { children: React.ReactNode }) {
@@ -39,6 +39,11 @@ function RouteGuard({ children }: { children: React.ReactNode }) {
 function VisitTracker() {
   const location = useLocation();
   const { token, isAuthenticated } = useAuth();
+
+  useEffect(() => {
+    if (!isAuthenticated || !token) return;
+    return enableVisitRecovery(token);
+  }, [isAuthenticated, token]);
 
   // ① 路由变化时记录
   useEffect(() => {

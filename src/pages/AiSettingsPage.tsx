@@ -5,18 +5,24 @@ import { useAuth } from '@/contexts/AuthContext';
 import {
   MODEL_DEFS,
   ModelAvatar,
+  deleteCustomProvider,
+  getCustomModelOptions,
   getModelDef,
-  loadCustomModelSettings,
+  loadCustomProviders,
   loadModelConfig,
   loadProviderKey,
+  saveCustomProvider,
   saveModelConfig,
+  setDefaultCustomProvider,
+  withCustomProvider,
 } from '@/components/ai/aiUtils';
 import {
   fetchModelsFromAPI,
   getDefaultProviderModel,
   testProviderConnection,
 } from '@/components/ai/aiProviders';
-import type { ModelConfig } from '@/components/ai/aiTypes';
+import { normalizeApiKey, normalizeBaseEndpoint } from '@/lib/ai-endpoint';
+import type { AvailableModel, CustomProvider, ModelConfig } from '@/components/ai/aiTypes';
 import { getModelCapabilities } from '@/ai-v2/modelCapabilities';
 import { clearArtifacts, listArtifacts } from '@/ai-v2/artifacts';
 import { clearRuns, listRuns } from '@/ai-v2/runStore';
@@ -64,6 +70,7 @@ import {
   KeyRound,
   Loader2,
   Network,
+  Pencil,
   Plus,
   RefreshCw,
   Save,
@@ -179,6 +186,9 @@ export default function AiSettingsPage() {
   const navigate = useNavigate();
   const { user } = useAuth();
   const [config, setConfig] = useState<ModelConfig>(() => loadModelConfig());
+  const [customProviders, setCustomProviders] = useState(loadCustomProviders);
+  const [defaultCustomId, setDefaultCustomId] = useState(config.customProviderId);
+  const [customName, setCustomName] = useState<string | null>(null);
   const [v2Settings, setV2Settings] = useState(() => loadV2Settings());
   const [characters, setCharacters] = useState<CharacterCard[]>(() => loadCharacters(user?.login));
   const [activeCharacterId, setActiveCharacterId] = useState(() => loadActiveCharacter(user?.login).id);
@@ -192,16 +202,25 @@ export default function AiSettingsPage() {
   const [testResult, setTestResult] = useState('');
   const [modelsState, setModelsState] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
   const [modelsError, setModelsError] = useState('');
-  const [fetchedModels, setFetchedModels] = useState<Array<{ id: string; name: string }>>([]);
+  const [fetchedModels, setFetchedModels] = useState<AvailableModel[]>([]);
+  const [modelQuery, setModelQuery] = useState('');
+  const [manualModelIds, setManualModelIds] = useState('');
+  const modelsRequest = useRef<AbortController>();
   const requestGeneration = useRef(0);
   const [storageVersion, setStorageVersion] = useState(0);
 
   const activeSection = SECTIONS.find(item => item.id === section);
   const modelDef = useMemo(() => getModelDef(config.type), [config.type]);
-  const hasKey = Boolean(config.api_key?.trim());
+  const hasKey = Boolean(normalizeApiKey(config.api_key));
+  const isEditingCustom = customName !== null;
 
   useEffect(() => {
-    setConfig(loadModelConfig());
+    const saved = loadModelConfig();
+    const providers = loadCustomProviders();
+    setConfig(saved);
+    setCustomProviders(providers);
+    setDefaultCustomId(saved.customProviderId);
+    setCustomName(null);
     setV2Settings(loadV2Settings());
     setCharacters(loadCharacters(user?.login));
     setActiveCharacterId(loadActiveCharacter(user?.login).id);
@@ -211,6 +230,8 @@ export default function AiSettingsPage() {
     setModelsState('idle');
     setModelsError('');
     setFetchedModels([]);
+    setManualModelIds('');
+    setModelQuery('');
   }, [section]);
 
   useEffect(() => {
@@ -220,6 +241,11 @@ export default function AiSettingsPage() {
     setModelsError('');
     setTestState('idle');
     setTestResult('');
+    return () => {
+      requestGeneration.current++;
+      modelsRequest.current?.abort();
+      modelsRequest.current = undefined;
+    };
   }, [config.type, config.endpoint, config.api_key, config.proxy_url, section]);
 
   const go = (next: Section | '') => {
@@ -228,41 +254,118 @@ export default function AiSettingsPage() {
 
   const saveConfig = (next: ModelConfig, validateProvider = true) => {
     const def = getModelDef(next.type);
-    if (validateProvider && def.needKey && !next.api_key?.trim()) {
+    const apiKey = normalizeApiKey(next.api_key);
+    const endpoint = next.type === 'custom' ? normalizeBaseEndpoint(next.endpoint) : undefined;
+    if (validateProvider && def.needKey && !apiKey) {
       toast.error(i18n.t('请先填写 API Key'));
       return;
     }
-    if (validateProvider && def.needEndpoint && !next.endpoint?.trim()) {
-      toast.error(i18n.t('请先填写接口地址'));
+    if (validateProvider && def.needEndpoint && !endpoint) {
+      toast.error(i18n.t('请输入有效的 HTTP(S) 接口地址'));
       return;
     }
-    saveModelConfig(next);
-    setConfig(next);
+    if (validateProvider && next.type === 'custom' && !next.model?.trim()) {
+      toast.error(i18n.t('请先选择或输入模型 ID'));
+      return;
+    }
+    const saved = {
+      ...next,
+      endpoint: endpoint || undefined,
+      api_key: apiKey || undefined,
+      model: next.model?.trim() || undefined,
+    };
+    try {
+      if (section === 'model' && next.type === 'custom' && customName !== null) {
+        saveCustomProvider(saved, customName);
+        setCustomProviders(loadCustomProviders());
+        setDefaultCustomId(loadModelConfig().customProviderId);
+        setConfig(withCustomProvider(saved));
+        setCustomName(null);
+        toast.success(i18n.t('设置已保存'));
+        return;
+      }
+      saveModelConfig(saved);
+    } catch {
+      toast.error(i18n.t('保存失败'));
+      return;
+    }
+    setConfig(saved);
     toast.success(i18n.t('设置已保存'));
     go('');
   };
 
-  const changeProvider = (type: ModelConfig['type']) => {
-    const saved = loadModelConfig();
-    const savedKey = (type === saved.type && saved.api_key) || loadProviderKey(type);
-    const custom = type === 'custom' ? loadCustomModelSettings(saved) : undefined;
-    setConfig(prev => ({
-      ...prev,
-      type,
-      api_key: savedKey || undefined,
-      ...custom,
-      endpoint: custom?.endpoint,
-      supportsTools: custom?.supportsTools,
-      supportsVision: custom?.supportsVision,
-      stream: custom?.stream,
-      model: custom?.model || getDefaultProviderModel(type),
-    }));
+  const resetProviderEditor = () => {
+    requestGeneration.current++;
+    modelsRequest.current?.abort();
+    modelsRequest.current = undefined;
     setTestState('idle');
     setTestResult('');
+    setModelsState('idle');
+    setModelsError('');
+    setFetchedModels([]);
+    setModelQuery('');
+    setManualModelIds('');
+  };
+
+  const openCustomProvider = (provider?: CustomProvider) => {
+    resetProviderEditor();
+    setConfig(prev => withCustomProvider(prev, provider));
+    setCustomName(provider?.name ?? '');
+  };
+
+  const closeCustomProvider = () => {
+    resetProviderEditor();
+    setConfig(prev => withCustomProvider(prev));
+    setCustomName(null);
+  };
+
+  const changeProvider = (type: ModelConfig['type']) => {
+    if (type === 'custom') {
+      if (customProviders.length) closeCustomProvider();
+      else openCustomProvider();
+      return;
+    }
+    resetProviderEditor();
+    setCustomName(null);
+    const saved = loadModelConfig();
+    const savedKey = normalizeApiKey((type === saved.type && saved.api_key) || loadProviderKey(type));
+    setConfig(prev => ({
+      ...withCustomProvider(prev),
+      type,
+      api_key: savedKey || undefined,
+      model: type === saved.type ? saved.model : getDefaultProviderModel(type),
+    }));
+  };
+
+  const handleDefaultCustomProvider = (provider: CustomProvider) => {
+    try {
+      setDefaultCustomProvider(provider.id);
+      setDefaultCustomId(provider.id);
+      toast.success(i18n.t('设置已保存'));
+    } catch {
+      toast.error(i18n.t('保存失败'));
+    }
+  };
+
+  const handleDeleteCustomProvider = async (provider: CustomProvider) => {
+    const confirmed = await confirmAction({
+      title: i18n.t('删除接口 {{name}}？', { name: provider.name || i18n.t('自定义接口') }),
+      description: i18n.t('使用此接口的会话需要重新选择模型。'),
+      confirmText: i18n.t('删除'),
+    });
+    if (!confirmed) return;
+    try {
+      deleteCustomProvider(provider.id);
+      setCustomProviders(loadCustomProviders());
+      setDefaultCustomId(loadModelConfig().customProviderId);
+      if (config.customProviderId === provider.id) closeCustomProvider();
+    } catch {
+      toast.error(i18n.t('删除失败'));
+    }
   };
 
   const handleTest = async () => {
-    if (!config.api_key?.trim() && config.type !== 'custom') {
+    if (!normalizeApiKey(config.api_key) && config.type !== 'custom') {
       toast.error(i18n.t('请先填写 API Key'));
       return;
     }
@@ -288,23 +391,65 @@ export default function AiSettingsPage() {
 
   const handleFetchModels = async () => {
     // 自定义接口常自带鉴权或本地免鉴权（如 ollama），不强制填 API Key
-    if (!config.api_key?.trim() && config.type !== 'custom') {
+    if (!normalizeApiKey(config.api_key) && config.type !== 'custom') {
       toast.error(i18n.t('请先填写 API Key'));
       return;
     }
-    const generation = requestGeneration.current;
+    if (modelsRequest.current) return;
+    const request = new AbortController();
+    modelsRequest.current = request;
     setModelsState('loading');
     setModelsError('');
     try {
-      const models = await fetchModelsFromAPI(config.type, config.api_key ?? '', config.endpoint);
-      if (generation !== requestGeneration.current) return;
+      const models = await fetchModelsFromAPI(config.type, config.api_key ?? '', config.endpoint, request.signal);
+      if (request.signal.aborted) return;
       setFetchedModels(models);
       setModelsState('success');
+      if (config.type === 'custom') {
+        setConfig(prev => {
+          const current = prev.model?.trim();
+          const legacyDefault = current === 'default'
+            && !prev.manualModels?.includes(current) && !models.some(model => model.id === current);
+          return { ...prev, customModels: models, model: current && !legacyDefault ? current : models[0]?.id };
+        });
+      }
     } catch (error) {
-      if (generation !== requestGeneration.current) return;
+      if (request.signal.aborted) return;
       setModelsState('error');
       setModelsError((error as Error).message || i18n.t('获取失败'));
+    } finally {
+      if (modelsRequest.current === request) modelsRequest.current = undefined;
     }
+  };
+
+  const addManualModels = () => {
+    const ids = manualModelIds.split(/[\s,，]+/).filter(Boolean);
+    if (!ids.length) return;
+    setConfig(prev => ({
+      ...prev,
+      manualModels: [...new Set([...(prev.manualModels ?? []), ...ids])],
+      model: prev.model?.trim() || ids[0],
+    }));
+    setManualModelIds('');
+    setModelQuery('');
+  };
+
+  const removeManualModel = (value: string) => {
+    setConfig(prev => {
+      const manualModels = prev.manualModels?.filter(id => id !== value);
+      const next = { ...prev, manualModels };
+      if (prev.model?.trim() === value && !prev.customModels?.some(model => model.id === value)) {
+        next.model = getCustomModelOptions({ ...next, model: undefined })[0]?.value;
+      }
+      return next;
+    });
+  };
+
+  const updateCustomEndpoint = (endpoint: string) => {
+    setConfig(prev => normalizeBaseEndpoint(prev.endpoint) === normalizeBaseEndpoint(endpoint)
+      ? { ...prev, endpoint }
+      : { ...prev, endpoint, customModels: undefined, manualModels: undefined, model: undefined });
+    setModelQuery('');
   };
 
   const clearSessions = async () => {
@@ -411,8 +556,10 @@ export default function AiSettingsPage() {
 
   if (activeSection.id === 'model') {
     const def = modelDef;
+    const isCustom = config.type === 'custom';
+    const showEditor = !isCustom || isEditingCustom;
     // 内置模型清单 + 从上游拉取到的模型（按 id 去重，拉取到的优先展示）
-    const modelOptions = (() => {
+    const modelOptions = config.type === 'custom' ? getCustomModelOptions(config) : (() => {
       const merged = new Map<string, { value: string; label: string }>();
       fetchedModels.forEach(model => merged.set(model.id, { value: model.id, label: model.name || model.id }));
       (def.models || []).forEach(model => {
@@ -420,13 +567,17 @@ export default function AiSettingsPage() {
       });
       return Array.from(merged.values());
     })();
+    const query = modelQuery.trim().toLowerCase();
+    const matchingModels = modelOptions.filter(model =>
+      `${model.value} ${model.label}`.toLowerCase().includes(query),
+    );
     return (
       <div className="mx-auto min-h-full w-full max-w-2xl px-3 py-4 sm:px-4">
         <SectionHeader
           title={i18n.t('模型与提供商')}
           desc={i18n.t('选择 Provider、填写 Key，并指定默认模型。')}
-          onBack={() => go('')}
-          onSave={() => saveConfig(config)}
+          onBack={isEditingCustom ? closeCustomProvider : () => go('')}
+          onSave={showEditor ? () => saveConfig(config) : undefined}
         />
         <div className="space-y-5 rounded-xl border border-border bg-card p-4">
           <SettingRow label={i18n.t('提供商')} desc={def.desc}>
@@ -440,13 +591,76 @@ export default function AiSettingsPage() {
             </Select>
           </SettingRow>
 
+          {isCustom && !isEditingCustom && (
+            <SettingRow label={i18n.t('已保存的接口')}>
+              {customProviders.map(provider => {
+                const name = provider.name || i18n.t('自定义接口');
+                const endpoint = provider.endpoint.split(/[?#]/)[0];
+                const isDefault = provider.id === defaultCustomId;
+                return (
+                  <div key={provider.id} className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-border p-2.5">
+                    <div className="min-w-0 flex-1 basis-32">
+                      <div className="flex items-center gap-2">
+                        <span className="truncate text-sm font-medium">{name}</span>
+                        {isDefault && <Badge variant="secondary" className="shrink-0">{i18n.t('默认')}</Badge>}
+                      </div>
+                      <p className="truncate text-xs text-muted-foreground" title={endpoint}>{endpoint}</p>
+                    </div>
+                    <div className="ml-auto flex items-center gap-1">
+                      {!isDefault && provider.model && (
+                        <Button type="button" variant="ghost" size="sm" className="h-8 px-2 text-xs"
+                          aria-label={i18n.t('将 {{name}} 设为默认', { name })}
+                          onClick={() => handleDefaultCustomProvider(provider)}>
+                          {i18n.t('设为默认')}
+                        </Button>
+                      )}
+                      <Button type="button" variant="ghost" size="icon" className="h-8 w-8"
+                        aria-label={i18n.t('编辑接口 {{name}}', { name })} onClick={() => openCustomProvider(provider)}>
+                        <Pencil className="h-3.5 w-3.5" />
+                      </Button>
+                      <Button type="button" variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground"
+                        aria-label={i18n.t('删除接口 {{name}}', { name })} onClick={() => void handleDeleteCustomProvider(provider)}>
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })}
+              <Button type="button" variant="outline" size="sm" className="w-fit gap-1.5" onClick={() => openCustomProvider()}>
+                <Plus className="h-3.5 w-3.5" />
+                {i18n.t('添加自定义接口')}
+              </Button>
+            </SettingRow>
+          )}
+        </div>
+
+        {showEditor && <div className="mt-3 space-y-5 rounded-xl border border-border bg-card p-4">
+          {customName !== null && (
+            <>
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold">
+                  {i18n.t(config.customProviderId ? '编辑自定义接口' : '新增自定义接口')}
+                </h2>
+                <Button type="button" variant="ghost" size="sm" onClick={closeCustomProvider}>
+                  {i18n.t('取消')}
+                </Button>
+              </div>
+              <SettingRow label={i18n.t('接口名称')}>
+                <Input value={customName} onChange={event => setCustomName(event.target.value)}
+                  aria-label={i18n.t('接口名称')} placeholder={i18n.t('留空时使用域名')} />
+              </SettingRow>
+            </>
+          )}
+
           {def.needEndpoint && (
-            <SettingRow label={i18n.t('接口地址')} desc={i18n.t('兼容 OpenAI Chat Completions 格式；填到 /v1 即可，保存时会自动补全。')}>
+            <SettingRow label={i18n.t('接口地址')} desc={i18n.t('支持 OpenAI Chat Completions。可填写基础地址、完整聊天地址或模型列表地址。')}>
               <Input
                 className="px-3"
-                placeholder="http://127.0.0.1:17890/v1 或 https://api.example.com/v1/chat/completions"
+                type="url"
+                aria-label={i18n.t('接口地址')}
+                placeholder="https://api.example.com/v1"
                 value={config.endpoint || ''}
-                onChange={event => setConfig(prev => ({ ...prev, endpoint: event.target.value }))}
+                onChange={event => updateCustomEndpoint(event.target.value)}
               />
             </SettingRow>
           )}
@@ -460,6 +674,7 @@ export default function AiSettingsPage() {
                   className="min-w-0 flex-1 px-3"
                   type="text"
                   autoComplete="off"
+                  aria-label="API Key"
                   autoCorrect="off"
                   spellCheck={false}
                   placeholder={def.keyPlaceholder}
@@ -501,70 +716,90 @@ export default function AiSettingsPage() {
             </>
           )}
 
-          <SettingRow label={i18n.t('默认模型')} desc={i18n.t('点击右侧「拉取」可直接从当前 Provider 获取可用模型，选择后保存生效。')}>
+          <SettingRow label={i18n.t('默认模型')}>
             <div className="flex items-center gap-2">
-              <Select
-                value={config.model || modelOptions[0]?.value || ''}
-                onValueChange={value => setConfig(prev => ({ ...prev, model: value }))}
-              >
-                <SelectTrigger className="px-3"><SelectValue placeholder={i18n.t('请选择模型')} /></SelectTrigger>
-                <SelectContent>
-                  {modelOptions.map(model => (
-                    <SelectItem key={model.value} value={model.value}>
-                      <span className="font-mono text-xs">{model.value}</span>
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              {/* 拉取上游模型：自定义接口没有内置模型清单，靠它把上游 /models 拿回来 */}
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="h-9 shrink-0 gap-1.5 px-2.5 text-xs"
-                onClick={handleFetchModels}
-                disabled={modelsState === 'loading'}
-              >
+              {config.type === 'custom' ? (
+                <Input
+                  className="min-w-0 flex-1 px-3 font-mono text-xs"
+                  aria-label={i18n.t('默认模型')}
+                  placeholder={i18n.t('手动输入模型 ID')}
+                  value={config.model || ''}
+                  onChange={event => setConfig(prev => ({ ...prev, model: event.target.value }))}
+                />
+              ) : (
+                <Select value={config.model || modelOptions[0]?.value || ''}
+                  onValueChange={model => setConfig(prev => ({ ...prev, model }))}>
+                  <SelectTrigger className="min-w-0 px-3"><SelectValue placeholder={i18n.t('请选择模型')} /></SelectTrigger>
+                  <SelectContent>
+                    {modelOptions.map(model => <SelectItem key={model.value} value={model.value}>{model.label}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              )}
+              <Button type="button" variant="outline" size="sm" className="h-9 shrink-0 gap-1.5 px-2.5 text-xs"
+                onClick={handleFetchModels} disabled={modelsState === 'loading'}>
                 {modelsState === 'loading'
                   ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   : <RefreshCw className="h-3.5 w-3.5" />}
                 {modelsState === 'loading' ? i18n.t('拉取中…') : i18n.t('拉取模型')}
               </Button>
             </div>
-            {modelsState === 'error' && (
-              <p className="break-words text-[11px] text-destructive">{modelsError}</p>
-            )}
-            {modelsState === 'success' && fetchedModels.length > 0 && (
-              <div className="max-h-44 space-y-1 overflow-y-auto rounded-lg bg-muted/25 p-2">
-                {fetchedModels.map(model => (
-                  <button
-                    key={model.id}
-                    type="button"
-                    onClick={() => {
-                      setConfig(prev => ({ ...prev, model: model.id }));
-                      toast.success(i18n.t('已选择模型，保存后生效'));
-                    }}
-                    className={cn(
-                      'flex w-full items-center gap-2 rounded px-1.5 py-1 text-left text-[10px] hover:bg-background/60',
-                      config.model === model.id ? 'text-primary' : 'text-foreground',
-                    )}
-                  >
-                    <span className="min-w-0 flex-1 truncate font-mono">{model.id}</span>
-                    <span className="shrink-0 text-primary">{i18n.t('选择')}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-            {(config.type === 'custom' || modelOptions.length === 0) && (
-              <Input
-                className="mt-2 px-3 font-mono text-xs"
-                placeholder={i18n.t('手动输入模型 ID')}
-                value={config.model || ''}
-                onChange={event => setConfig(prev => ({ ...prev, model: event.target.value }))}
-              />
+            {modelsState === 'error' && <p role="alert" className="break-words text-xs text-destructive">{modelsError}</p>}
+            {modelsState === 'success' && (
+              <p role="status" className="text-xs text-muted-foreground">
+                {i18n.t('已拉取 {{count}} 个模型', { count: fetchedModels.length })}
+              </p>
             )}
           </SettingRow>
-        </div>
+
+          {config.type === 'custom' && (
+            <SettingRow label={i18n.t('会话可选模型')}>
+              <div className="flex items-center gap-2">
+                <Input className="min-w-0 flex-1 font-mono text-xs"
+                  value={manualModelIds} onChange={event => setManualModelIds(event.target.value)}
+                  aria-label={i18n.t('添加模型 ID，可用逗号分隔')} placeholder={i18n.t('添加模型 ID，可用逗号分隔')}
+                  onKeyDown={event => {
+                    if (event.key === 'Enter' && !event.nativeEvent.isComposing) addManualModels();
+                  }}
+                />
+                <Button type="button" size="sm" variant="outline" disabled={!manualModelIds.trim()} onClick={addManualModels}>
+                  {i18n.t('添加')}
+                </Button>
+              </div>
+              {modelOptions.length > 0 && (
+                <>
+                  <Input value={modelQuery} onChange={event => setModelQuery(event.target.value)}
+                    aria-label={i18n.t('搜索模型')} placeholder={i18n.t('搜索模型')} />
+                  <ul className="max-h-64 space-y-1 overflow-y-auto rounded-lg bg-muted/25 p-1">
+                    {!matchingModels.length && <li className="p-2 text-xs text-muted-foreground">{i18n.t('没有匹配的模型')}</li>}
+                    {matchingModels.map(({ value, label }) => {
+                      const selected = config.model?.trim() === value;
+                      const manual = config.manualModels?.includes(value);
+                      return (
+                        <li key={value} className="flex items-center gap-1">
+                          <button type="button" aria-pressed={selected}
+                            className={cn('min-w-0 flex-1 rounded-md px-2 py-1.5 text-left text-xs hover:bg-muted',
+                              selected && 'bg-primary/10 text-primary')}
+                            onClick={() => setConfig(prev => ({ ...prev, model: value }))}>
+                            <span className="block truncate font-mono" title={value}>{value}</span>
+                            {value !== label && <span className="block truncate text-muted-foreground">{label}</span>}
+                          </button>
+                          {manual && (
+                            <Button type="button" size="icon" variant="ghost" className="h-7 w-7 shrink-0 text-muted-foreground"
+                              aria-label={i18n.t('移除模型 {{model}}', { model: value })}
+                              onClick={() => removeManualModel(value)}>
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          )}
+                          {selected && <CheckCircle2 className="mr-1 h-3.5 w-3.5 shrink-0 text-primary" />}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </>
+              )}
+            </SettingRow>
+          )}
+        </div>}
       </div>
     );
   }

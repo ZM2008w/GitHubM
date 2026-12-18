@@ -182,8 +182,16 @@ export type SSEChunk = SSEEnvelope & (
 
 // ── 模型配置 ────────────────────────────────────────────────────────────────────
 
+export interface AvailableModel {
+  id: string;
+  name: string;
+}
+
+export const LEGACY_CUSTOM_PROVIDER_ID = 'legacy';
+
 export interface ModelConfig {
   type: ModelType;
+  customProviderId?: string;
   api_key?: string;
   endpoint?: string;
   /** 无状态模型代理地址（Cloudflare Worker），配置后所有模型请求走代理 */
@@ -193,6 +201,8 @@ export interface ModelConfig {
   /** 模型思考强度；off=关闭思考，auto/undefined=模型默认 */
   reasoning_effort?: 'off' | 'low' | 'medium' | 'high' | 'max';
   model?: string;
+  customModels?: AvailableModel[];
+  manualModels?: string[];
   /** 自定义接口的能力可由用户覆盖。 */
   supportsTools?: boolean;
   supportsVision?: boolean;
@@ -202,6 +212,16 @@ export interface ModelConfig {
    * 用户可在模型设置中调整，复杂任务建议设 5~10 分钟
    */
   timeoutMs?: number;
+}
+
+export type CustomModelSettings = Pick<ModelConfig,
+  'endpoint' | 'model' | 'supportsTools' | 'supportsVision' | 'stream' | 'customModels' | 'manualModels'>;
+
+export interface CustomProvider extends CustomModelSettings {
+  id: string;
+  name?: string;
+  endpoint: string;
+  api_key?: string;
 }
 
 // ── 流式统计指标 ────────────────────────────────────────────────────────────────

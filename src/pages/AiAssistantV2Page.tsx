@@ -54,21 +54,24 @@ import RepoSelector from '@/components/ai/RepoSelector';
 import {
   MODEL_DEFS,
   ModelAvatar,
+  getCustomModelOptions,
   getModelDef,
-  loadCustomModelSettings,
+  loadCustomProviders,
   loadModelConfig,
   loadProviderKey,
   modelDisplayName,
 } from '@/components/ai/aiUtils';
-import { getDefaultProviderModel } from '@/components/ai/aiProviders';
-import type { ModelType } from '@/components/ai/aiTypes';
+import { normalizeChatEndpoint } from '@/lib/ai-endpoint';
+import { LEGACY_CUSTOM_PROVIDER_ID } from '@/components/ai/aiTypes';
+import type { ModelConfig, ModelType } from '@/components/ai/aiTypes';
 import { getModelCapabilities } from '@/ai-v2/modelCapabilities';
-import type { ModelConfig } from '@/components/ai/aiTypes';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { GitHubRepo } from '@/types/types';
 import { Button } from '@/components/ui/button';
 import { confirmAction } from '@/components/ui/confirm-dialog';
 import { Badge } from '@/components/ui/badge';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
+import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import {
   Dialog,
@@ -371,11 +374,14 @@ function ApplyPatchDialog({
   );
 }
 
+type ModelPickerProvider = (typeof MODEL_DEFS)[number] & { id: string; customProviderId?: string };
+
 function ModelPickerDialog({
   open,
   onOpenChange,
   providers,
   currentType,
+  currentProviderId,
   currentModel,
   capabilities,
   onSelect,
@@ -383,46 +389,85 @@ function ModelPickerDialog({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  providers: typeof MODEL_DEFS;
-  currentType: string;
+  providers: ModelPickerProvider[];
+  currentType: ModelType;
+  currentProviderId: string;
   currentModel: string;
   capabilities: ReturnType<typeof getModelCapabilities>;
-  onSelect: (type: string, model: string) => void;
+  onSelect: (type: ModelType, model: string, customProviderId?: string) => void;
   onOpenSettings: () => void;
 }) {
-  const currentProvider = providers.find(item => item.type === currentType) || providers[0];
+  const [query, setQuery] = useState('');
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const currentProvider = providers.find(item => item.id === currentProviderId) ?? getModelDef(currentType);
+  const term = query.trim().toLowerCase();
+  const filteredProviders = providers.map(provider => ({
+    ...provider,
+    models: provider.models?.filter(model =>
+      `${provider.label} ${model.label} ${model.value}`.toLowerCase().includes(term)),
+  })).filter(provider => provider.models?.length);
+
+  const updateQuery = (value: string) => {
+    setQuery(value);
+    setExpanded({});
+  };
+
+  useEffect(() => {
+    if (!open) {
+      setQuery('');
+      setExpanded({});
+    }
+  }, [open]);
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[85dvh] max-w-[calc(100%-2rem)] overflow-y-auto p-4 md:max-w-md">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2 text-base">
-            <ModelAvatar modelDef={currentProvider} size="sm" />
-            {i18n.t('会话模型')}
-          </DialogTitle>
-        </DialogHeader>
-        <div className="flex flex-wrap gap-1.5 text-[10px] text-muted-foreground">
-          <Badge variant="secondary" className="text-[9px]">{currentProvider.label}</Badge>
-          <Badge variant="outline" className="text-[9px]">{i18n.t('上下文')} {Math.round(capabilities.contextWindow / 1000)}K</Badge>
-          <Badge variant="outline" className="text-[9px]">{capabilities.supportsTools ? i18n.t('支持工具') : i18n.t('仅聊天')}</Badge>
-          {capabilities.supportsVision && <Badge variant="outline" className="text-[9px]">{i18n.t('支持图片')}</Badge>}
+      <DialogContent className="flex max-h-[85dvh] max-w-[calc(100%-2rem)] flex-col gap-0 overflow-hidden p-0 md:max-w-md">
+        <div className="shrink-0 space-y-3 px-4 pb-3 pt-4">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <ModelAvatar modelDef={currentProvider} size="sm" />
+              {i18n.t('会话模型')}
+            </DialogTitle>
+          </DialogHeader>
+          <div className="flex flex-wrap gap-1.5 text-[10px] text-muted-foreground">
+            <Badge variant="secondary" className="text-[9px]">{currentProvider.label}</Badge>
+            <Badge variant="outline" className="text-[9px]">{i18n.t('上下文')} {Math.round(capabilities.contextWindow / 1000)}K</Badge>
+            <Badge variant="outline" className="text-[9px]">{capabilities.supportsTools ? i18n.t('支持工具') : i18n.t('仅聊天')}</Badge>
+            {capabilities.supportsVision && <Badge variant="outline" className="text-[9px]">{i18n.t('支持图片')}</Badge>}
+          </div>
+          <Input value={query} onChange={event => updateQuery(event.target.value)}
+            aria-label={i18n.t('搜索模型')} placeholder={i18n.t('搜索模型')} />
         </div>
-        <div className="max-h-[55vh] space-y-3 overflow-y-auto">
-          {providers.map(provider => (
-            <div key={provider.type}>
-              <div className="mb-1 flex items-center gap-1.5 px-1 text-[10px] text-muted-foreground">
-                <ModelAvatar modelDef={provider} size="sm" />
-                <span className="font-medium">{modelDisplayName(provider.label)}</span>
-                {provider.needKey && !loadProviderKey(provider.type) && provider.type !== currentType && <span>· {i18n.t('未配置 Key')}</span>}
-              </div>
-              <div className="space-y-1">
+        <div role="region" aria-label={i18n.t('模型列表')} className="min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain px-4 pb-3">
+          {!filteredProviders.length && <p className="p-3 text-center text-xs text-muted-foreground">{i18n.t('没有匹配的模型')}</p>}
+          {filteredProviders.map(provider => (
+            <Collapsible
+              key={provider.id}
+              open={expanded[provider.id] ?? Boolean(term)}
+              onOpenChange={isExpanded => setExpanded(previous => ({ ...previous, [provider.id]: isExpanded }))}
+            >
+              <CollapsibleTrigger asChild>
+                <button type="button" className="group flex w-full items-center gap-2 rounded-lg border border-border px-3 py-2 text-left text-xs hover:bg-muted/50">
+                  <ModelAvatar modelDef={provider} size="sm" />
+                  <span className="min-w-0 flex-1 truncate font-medium">
+                    {provider.customProviderId ? provider.label : modelDisplayName(provider.label)}
+                  </span>
+                  {provider.needKey && !loadProviderKey(provider.type) && provider.type !== currentType && (
+                    <span className="shrink-0 text-[10px] text-muted-foreground">{i18n.t('未配置 Key')}</span>
+                  )}
+                  <ChevronRight aria-hidden="true" className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-90" />
+                </button>
+              </CollapsibleTrigger>
+              <CollapsibleContent className="mt-1 space-y-1 pl-3">
                 {(provider.models || []).map(model => {
-                  const selected = provider.type === currentType && model.value === currentModel;
+                  const selected = provider.id === currentProviderId && model.value === currentModel;
                   return (
                     <button
-                      key={`${provider.type}:${model.value}`}
+                      key={model.value}
                       type="button"
+                      aria-pressed={selected}
                       onClick={() => {
-                        onSelect(provider.type, model.value);
+                        onSelect(provider.type, model.value, provider.customProviderId);
                         onOpenChange(false);
                       }}
                       className={cn(
@@ -440,14 +485,16 @@ function ModelPickerDialog({
                     </button>
                   );
                 })}
-              </div>
-            </div>
+              </CollapsibleContent>
+            </Collapsible>
           ))}
         </div>
-        <Button type="button" variant="outline" size="sm" className="w-full gap-1.5" onClick={onOpenSettings}>
-          <Settings className="h-3.5 w-3.5" />
-          {i18n.t('打开模型设置')}
-        </Button>
+        <div className="shrink-0 border-t border-border px-4 py-3">
+          <Button type="button" variant="outline" size="sm" className="w-full gap-1.5" onClick={onOpenSettings}>
+            <Settings className="h-3.5 w-3.5" />
+            {i18n.t('打开模型设置')}
+          </Button>
+        </div>
       </DialogContent>
     </Dialog>
   );
@@ -967,6 +1014,7 @@ export default function AiAssistantV2Page({ visible = true, compactKeyboard = fa
   );
   const [streaming, setStreaming] = useState(false);
   const [modelConfig, setModelConfig] = useState<ModelConfig>(loadModelConfig);
+  const [customProviders, setCustomProviders] = useState(loadCustomProviders);
   const [character, setCharacter] = useState<CharacterCard>(() => loadActiveCharacter(user?.login));
   const [v2Settings, setV2Settings] = useState(() => loadV2Settings());
   const [repoDialogOpen, setRepoDialogOpen] = useState(false);
@@ -1083,34 +1131,51 @@ export default function AiAssistantV2Page({ visible = true, compactKeyboard = fa
   });
   const sessionType = (activeSession?.modelType as ModelType | undefined) || modelConfig.type;
   const providerDef = useMemo(() => getModelDef(sessionType), [sessionType]);
-  const defaultProviderModel = providerDef.models?.[0]?.value || '';
-  const customSettings = useMemo(() => loadCustomModelSettings(modelConfig), [modelConfig]);
-  const customModel = customSettings.model?.trim() || getDefaultProviderModel('custom');
+  const customProviderId = sessionType === 'custom'
+    ? activeSession?.modelType === 'custom'
+      ? activeSession.customProviderId ?? LEGACY_CUSTOM_PROVIDER_ID
+      : modelConfig.customProviderId
+    : undefined;
+  const customProvider = customProviders.find(provider => provider.id === customProviderId);
+  const customOptions = useMemo(() => getCustomModelOptions(customProvider ?? {}), [customProvider]);
   const sessionModel = activeSession?.model || (
-    sessionType === 'custom' ? customModel
-      : sessionType === modelConfig.type ? modelConfig.model || '' : defaultProviderModel
+    sessionType === 'custom' ? customProvider?.model?.trim() || customOptions[0]?.value || ''
+      : sessionType === modelConfig.type ? modelConfig.model || '' : providerDef.models?.[0]?.value || ''
   );
-  const sessionApiKey = (sessionType === modelConfig.type ? modelConfig.api_key : loadProviderKey(sessionType)) || '';
-  const sessionEndpoint = sessionType === 'custom' ? customSettings.endpoint : undefined;
+  const sessionApiKey = sessionType === 'custom' ? customProvider?.api_key
+    : sessionType === modelConfig.type ? modelConfig.api_key : loadProviderKey(sessionType);
+  const sessionEndpoint = customProvider?.endpoint;
   const effectiveConfig = useMemo<ModelConfig>(() => {
     const capabilities = getModelCapabilities(sessionType, sessionModel);
     return {
       ...modelConfig, type: sessionType, model: sessionModel, api_key: sessionApiKey, endpoint: sessionEndpoint,
-      stream: sessionType === 'custom' ? customSettings.stream : undefined,
-      supportsTools: sessionType === 'custom' ? customSettings.supportsTools ?? capabilities.supportsTools : capabilities.supportsTools,
-      supportsVision: sessionType === 'custom' ? customSettings.supportsVision ?? capabilities.supportsVision : capabilities.supportsVision,
+      customProviderId,
+      stream: customProvider?.stream,
+      supportsTools: customProvider?.supportsTools ?? capabilities.supportsTools,
+      supportsVision: customProvider?.supportsVision ?? capabilities.supportsVision,
     };
-  }, [modelConfig, sessionType, sessionModel, sessionApiKey, sessionEndpoint, customSettings]);
-  const pickerProviders = useMemo(() => MODEL_DEFS.map(provider => {
-    if (provider.type !== 'custom' || !customSettings.endpoint?.trim()) return provider;
-    const models = new Set([customModel]);
-    if (sessionType === 'custom' && sessionModel) models.add(sessionModel);
-    return { ...provider, models: [...models].map(value => ({ value, label: value })) };
-  }), [customSettings.endpoint, customModel, sessionType, sessionModel]);
+  }, [modelConfig, sessionType, sessionModel, sessionApiKey, sessionEndpoint, customProviderId, customProvider]);
+  const pickerProviders = useMemo<ModelPickerProvider[]>(() => [
+    ...MODEL_DEFS.filter(provider => provider.type !== 'custom')
+      .map(provider => ({ ...provider, id: provider.type })),
+    ...customProviders.filter(provider => normalizeChatEndpoint(provider.endpoint)).map(provider => {
+      const def = getModelDef('custom');
+      const options = getCustomModelOptions(provider);
+      if (provider.id === customProviderId && sessionModel && !options.some(model => model.value === sessionModel)) {
+        options.unshift({ value: sessionModel, label: sessionModel });
+      }
+      return { ...def, id: provider.id, customProviderId: provider.id, label: provider.name || def.label, models: options };
+    }),
+  ], [customProviders, customProviderId, sessionModel]);
   const binding = useMemo(() => runBinding(repoContext, effectiveConfig), [repoContext, effectiveConfig]);
   const modelDef = providerDef;
   const hasModelKey = sessionType === 'custom' || Boolean(effectiveConfig.api_key?.trim());
-  const needsCustomEndpoint = sessionType === 'custom' && !sessionEndpoint?.trim();
+  const needsCustomEndpoint = sessionType === 'custom' && !normalizeChatEndpoint(sessionEndpoint);
+  const needsCustomModel = sessionType === 'custom' && !sessionModel;
+  const missingCustomProvider = Boolean(customProviderId && !customProvider);
+  const customConfigError = missingCustomProvider ? i18n.t('此会话的自定义接口已删除，请重新选择模型')
+    : needsCustomEndpoint ? i18n.t('请先填写接口地址')
+      : needsCustomModel ? i18n.t('请先选择或输入模型 ID') : '';
   const modelCapabilities = useMemo(
     () => ({
       ...getModelCapabilities(effectiveConfig.type, sessionModel),
@@ -1120,13 +1185,14 @@ export default function AiAssistantV2Page({ visible = true, compactKeyboard = fa
     [effectiveConfig, sessionModel],
   );
   const modelLabel = useMemo(() => {
-    const option = modelDef.models?.find(item => item.value === sessionModel);
+    const option = (sessionType === 'custom' ? customOptions : modelDef.models)?.find(item => item.value === sessionModel);
     return modelDisplayName(option?.label || sessionModel || modelDef.label);
-  }, [modelDef, sessionModel]);
+  }, [modelDef, sessionModel, sessionType, customOptions]);
 
   useEffect(() => {
     if (!visible) return;
     setModelConfig(loadModelConfig());
+    setCustomProviders(loadCustomProviders());
     setV2Settings(loadV2Settings());
     setCharacter(loadActiveCharacter(user?.login));
   }, [user?.login, visible]);
@@ -1775,9 +1841,9 @@ export default function AiAssistantV2Page({ visible = true, compactKeyboard = fa
       toast.error(i18n.t('登录状态已失效，请重新登录'));
       return;
     }
-    if (!hasModelKey || needsCustomEndpoint) {
+    if (!hasModelKey || needsCustomEndpoint || needsCustomModel) {
       navigate('/ai-settings/model');
-      toast.error(needsCustomEndpoint ? i18n.t('请先填写接口地址') : i18n.t('请先配置模型 API Key'));
+      toast.error(customConfigError || i18n.t('请先配置模型 API Key'));
       return;
     }
 
@@ -2197,11 +2263,12 @@ export default function AiAssistantV2Page({ visible = true, compactKeyboard = fa
     return () => { sessionLoadSequence.current++; };
   }, [activeId, user?.login, visible]);
 
-  const handleSelectModel = (type: string, model: string) => {
+  const handleSelectModel = (type: ModelType, model: string, customProviderId?: string) => {
     if (abortRef.current || sessionLoading) return;
     updateActiveSession(session => ({
       ...session,
       modelType: type,
+      customProviderId,
       model,
       updatedAt: new Date().toISOString(),
     }));
@@ -2428,16 +2495,17 @@ export default function AiAssistantV2Page({ visible = true, compactKeyboard = fa
             </Button>
           </header>
 
-          {(!hasModelKey || needsCustomEndpoint) && (
+          {(!hasModelKey || needsCustomEndpoint || needsCustomModel) && (
             <button
               type="button"
-              onClick={() => navigate('/ai-settings/model')}
+              onClick={() => {
+                if (missingCustomProvider) setModelDialogOpen(true);
+                else navigate('/ai-settings/model');
+              }}
               className="mx-2 mt-2 flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-left text-xs text-amber-700 dark:text-amber-300 sm:mx-3"
             >
               <Settings className="h-4 w-4 shrink-0" />
-              <span className="flex-1">{needsCustomEndpoint
-                ? i18n.t('请先填写接口地址')
-                : i18n.t('还没有配置模型，点击选择 DeepSeek / OpenRouter / Gemini')}</span>
+              <span className="flex-1">{customConfigError || i18n.t('还没有配置模型，点击选择 DeepSeek / OpenRouter / Gemini')}</span>
               <ChevronRight className="h-4 w-4 shrink-0" />
             </button>
           )}
@@ -2885,6 +2953,7 @@ const args = approvalRequest.arguments as Record<string, unknown>;
         onOpenChange={setModelDialogOpen}
         providers={pickerProviders}
         currentType={sessionType}
+        currentProviderId={customProviderId || sessionType}
         currentModel={sessionModel}
         capabilities={modelCapabilities}
         onSelect={handleSelectModel}
