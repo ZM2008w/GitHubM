@@ -27,6 +27,9 @@ import {
   DollarSign,
   Download,
   TrendingUp,
+  Copy,
+  Plus,
+  RotateCcw,
   Activity,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -62,7 +65,13 @@ import { VISIT_WINDOW_MINUTES } from '../../shared/visitStatsClock';
 import { getSecureItem } from '@/lib/secureStorage';
 import {
   DEFAULT_DOWNLOAD_PROXY_URL,
+  addProxyBase,
   downloadGithubFile,
+  getHiddenProxyBases,
+  hideProxyBase,
+  proxyDisplayName,
+  restoreHiddenProxyBases,
+  testDownloadProxy,
   getCachedFastestDownloadProxy,
   getDownloadProxyCandidates,
   getDownloadProxyUrl,
@@ -292,6 +301,15 @@ export default function SettingsPage() {
   const [proxyTesting, setProxyTesting] = useState(false);
   const [proxyTestResults, setProxyTestResults] = useState<DownloadProxyTestResult[]>([]);
   const [selectedProxy, setSelectedProxy] = useState<FastestDownloadProxy | null>(() => getCachedFastestDownloadProxy());
+  const [proxySheet, setProxySheet] = useState<DownloadProxyTestResult | null>(null);
+  const [proxyEditMode, setProxyEditMode] = useState(false);
+  const [proxyEditDraft, setProxyEditDraft] = useState('');
+  const [proxySheetBusy, setProxySheetBusy] = useState(false);
+  const [proxyAddBusy, setProxyAddBusy] = useState(false);
+  const [extraProxyDraft, setExtraProxyDraft] = useState('');
+  const [hiddenProxyCount, setHiddenProxyCount] = useState(() => getHiddenProxyBases().length);
+  const proxyPressTimer = useRef<number | null>(null);
+  const proxyPressStart = useRef<{ x: number; y: number } | null>(null);
 
   const toggleSection = (id: string) => {
     setCollapsed(prev => {
@@ -519,6 +537,114 @@ export default function SettingsPage() {
     setDownloadProxyUrlDraft(DEFAULT_DOWNLOAD_PROXY_URL);
     toast.success('已恢复默认下载代理');
     if (autoDownloadProxy) void handleTestDownloadProxy();
+  };
+
+  const cleanProxyInput = (value: string): string => {
+    const clean = value.trim();
+    if (!clean) return '';
+    if (clean.includes('{url}') || clean.includes('{url_encoded}') || clean.includes('?')) return clean;
+    return `${clean.replace(/\/+$/, '')}/`;
+  };
+
+  const syncProxyListState = () => {
+    setHiddenProxyCount(getHiddenProxyBases().length);
+  };
+
+  const clearProxyPress = () => {
+    if (proxyPressTimer.current) {
+      window.clearTimeout(proxyPressTimer.current);
+      proxyPressTimer.current = null;
+    }
+  };
+
+  const handleOpenProxySheet = (result: DownloadProxyTestResult) => {
+    clearProxyPress();
+    setProxySheet(result);
+    setProxyEditDraft(result.baseUrl);
+    setProxyEditMode(false);
+    setProxySheetBusy(false);
+    try { navigator.vibrate?.(18); } catch { /* ignore */ }
+  };
+
+  const handleCopyProxyBase = async (baseUrl: string) => {
+    try {
+      await navigator.clipboard.writeText(baseUrl);
+      toast.success(`已复制 ${baseUrl}`);
+    } catch {
+      toast.error('复制失败，可长按文字手动复制');
+    }
+  };
+
+  const handleDeleteProxyBase = (baseUrl: string) => {
+    hideProxyBase(baseUrl);
+    setProxyTestResults((prev) => prev.filter((item) => item.baseUrl !== baseUrl));
+    if (selectedProxy?.baseUrl === baseUrl) setSelectedProxy(null);
+    setProxySheet(null);
+    syncProxyListState();
+    toast.success('已移除，之后测速会跳过它');
+  };
+
+  const handleSaveProxyEdit = () => {
+    if (!proxySheet) return;
+    const oldBase = proxySheet.baseUrl;
+    const nextBase = cleanProxyInput(proxyEditDraft);
+    if (!nextBase) {
+      toast.error('地址不能为空');
+      return;
+    }
+    if (nextBase !== oldBase) {
+      hideProxyBase(oldBase);
+      addProxyBase(nextBase);
+      if (selectedProxy?.baseUrl === oldBase) setSelectedProxy(null);
+      setProxyTestResults((prev) => prev.map((item) => (
+        item.baseUrl === oldBase ? { ...item, baseUrl: nextBase, name: proxyDisplayName(nextBase) } : item
+      )));
+      syncProxyListState();
+      toast.success('已改成新地址');
+    }
+    setProxySheet(null);
+    setProxyEditMode(false);
+  };
+
+  const handleRetestOneProxy = async (result: DownloadProxyTestResult) => {
+    setProxySheetBusy(true);
+    const fresh = await testDownloadProxy(result.baseUrl, { kind: 'release', name: result.name });
+    setProxyTestResults((prev) => {
+      const index = prev.findIndex((item) => item.baseUrl === result.baseUrl);
+      if (index === -1) return [...prev, fresh];
+      const next = [...prev];
+      next[index] = fresh;
+      return next;
+    });
+    setProxySheet(fresh);
+    setProxySheetBusy(false);
+  };
+
+  const handleAddExtraProxy = async () => {
+    const nextBase = cleanProxyInput(extraProxyDraft);
+    if (!nextBase) {
+      toast.error('先填一个代理地址');
+      return;
+    }
+    if (!addProxyBase(nextBase)) {
+      toast.error('列表里已经有这个地址了');
+      return;
+    }
+    setExtraProxyDraft('');
+    syncProxyListState();
+    setProxyAddBusy(true);
+    const fresh = await testDownloadProxy(nextBase, { kind: 'release' });
+    setProxyAddBusy(false);
+    setProxyTestResults((prev) => [...prev.filter((item) => item.baseUrl !== fresh.baseUrl), fresh]);
+    toast.success(fresh.ok
+      ? `已添加 ${proxyDisplayName(nextBase)}，现在 ${fresh.latencyMs} ms 能用`
+      : `已添加 ${proxyDisplayName(nextBase)}，但这会儿没测通`);
+  };
+
+  const handleRestoreHiddenProxies = () => {
+    restoreHiddenProxyBases();
+    syncProxyListState();
+    toast.success('已恢复全部被删除的代理');
   };
 
   return (
@@ -872,6 +998,7 @@ export default function SettingsPage() {
             <p className="text-[11px] text-muted-foreground">
               候选：{getDownloadProxyCandidates().map((item) => item.name).join(' / ')}
             </p>
+            <p className="text-[11px] text-muted-foreground">长按某一行：复制地址、修改地址、单独重测或删除。</p>
             {proxyTestResults.length > 0 && (
               <div className="space-y-1">
                 {proxyTestResults.map((result) => {
@@ -880,10 +1007,31 @@ export default function SettingsPage() {
                     <div
                       key={result.baseUrl}
                       className={cn(
-                        'flex items-center justify-between gap-2 rounded-md border px-2 py-1.5 text-xs',
+                        'flex select-none items-center justify-between gap-2 rounded-md border px-2 py-1.5 text-xs',
                         isBest ? 'border-success/30 bg-success/10' : 'border-border/60 bg-secondary/20'
                       )}
+                      style={{ touchAction: 'pan-y', WebkitTouchCallout: 'none' }}
                       title={result.error}
+                      onPointerDown={(event) => {
+                        proxyPressStart.current = { x: event.clientX, y: event.clientY };
+                        clearProxyPress();
+                        proxyPressTimer.current = window.setTimeout(() => {
+                          proxyPressTimer.current = null;
+                          handleOpenProxySheet(result);
+                        }, 480);
+                      }}
+                      onPointerMove={(event) => {
+                        const start = proxyPressStart.current;
+                        if (!start || !proxyPressTimer.current) return;
+                        if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 12) clearProxyPress();
+                      }}
+                      onPointerUp={clearProxyPress}
+                      onPointerCancel={clearProxyPress}
+                      onPointerLeave={clearProxyPress}
+                      onContextMenu={(event) => {
+                        event.preventDefault();
+                        handleOpenProxySheet(result);
+                      }}
                     >
                       <span className="font-mono truncate">{result.name}</span>
                       <span className={isBest ? 'text-success font-medium' : result.ok ? 'text-muted-foreground' : 'text-destructive'}>
@@ -932,6 +1080,40 @@ export default function SettingsPage() {
               恢复默认
             </Button>
           </div>
+        </div>
+
+        <div className="rounded-lg border border-border/60 bg-secondary/40 p-3 space-y-2">
+          <Label className="text-xs font-medium text-foreground">添加代理</Label>
+          <div className="flex items-center gap-2">
+            <Input
+              value={extraProxyDraft}
+              onChange={(event) => setExtraProxyDraft(event.target.value)}
+              placeholder="https://gh-proxy.example/"
+              className="bg-secondary border-border text-foreground font-mono text-sm"
+              spellCheck={false}
+            />
+            <Button
+              size="sm"
+              className="shrink-0 bg-primary text-primary-foreground hover:bg-primary/90"
+              onClick={() => void handleAddExtraProxy()}
+              disabled={proxyAddBusy}
+            >
+              <Plus className="w-3.5 h-3.5 mr-1" />{proxyAddBusy ? '测速中…' : '添加'}
+            </Button>
+          </div>
+          <p className="text-[11px] text-muted-foreground leading-relaxed">
+            想加几个都行，加完会一起参与自动测速，记录存在本机。要固定用它下载，把地址填到上面的代理地址框再点保存。
+          </p>
+          <Button
+            size="sm"
+            variant="outline"
+            className="w-full border-border hover:bg-secondary text-xs"
+            onClick={handleRestoreHiddenProxies}
+            disabled={hiddenProxyCount === 0}
+          >
+            <RotateCcw className="w-3.5 h-3.5 mr-1.5" />
+            恢复已删除的代理{hiddenProxyCount > 0 ? `（${hiddenProxyCount} 个）` : ''}
+          </Button>
         </div>
 
         <div className="rounded-lg border border-border/60 bg-secondary/40 p-3 text-xs text-muted-foreground space-y-1.5 leading-relaxed">
@@ -1277,6 +1459,88 @@ export default function SettingsPage() {
           </div>
         </div>
       </SectionGroup>
+
+      {/* 代理操作弹窗 */}
+      {proxySheet && (
+        <div
+          className="fixed inset-0 z-[60] flex items-end justify-center bg-black/60"
+          onClick={() => { setProxySheet(null); setProxyEditMode(false); }}
+        >
+          <div
+            className="w-full max-w-md space-y-3 rounded-t-2xl border-t border-border bg-card p-4 pb-6"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <p className="text-sm font-medium text-foreground break-all font-mono">{proxySheet.baseUrl}</p>
+            <div className="text-xs">
+              {proxySheetBusy ? (
+                <span className="text-muted-foreground">正在重测…</span>
+              ) : proxySheet.ok ? (
+                <span className="text-success">可用 · {proxySheet.latencyMs} ms</span>
+              ) : (
+                <span className="text-destructive">失败原因：{proxySheet.error ?? '没返回可用内容'}</span>
+              )}
+            </div>
+            {proxyEditMode ? (
+              <div className="space-y-2">
+                <Input
+                  value={proxyEditDraft}
+                  onChange={(event) => setProxyEditDraft(event.target.value)}
+                  className="bg-secondary border-border text-foreground font-mono text-sm"
+                  spellCheck={false}
+                  autoFocus
+                />
+                <div className="flex gap-2">
+                  <Button size="sm" className="flex-1 bg-primary text-primary-foreground hover:bg-primary/90" onClick={handleSaveProxyEdit}>保存</Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="flex-1 border-border hover:bg-secondary"
+                    onClick={() => { setProxyEditMode(false); setProxyEditDraft(proxySheet.baseUrl); }}
+                  >
+                    取消
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="w-full justify-start border-border hover:bg-secondary"
+                  onClick={() => void handleCopyProxyBase(proxySheet.baseUrl)}
+                >
+                  <Copy className="w-3.5 h-3.5 mr-2" />复制地址
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="w-full justify-start border-border hover:bg-secondary"
+                  onClick={() => setProxyEditMode(true)}
+                >
+                  <Pencil className="w-3.5 h-3.5 mr-2" />修改地址
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="w-full justify-start border-border hover:bg-secondary"
+                  disabled={proxySheetBusy}
+                  onClick={() => void handleRetestOneProxy(proxySheet)}
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 mr-2 ${proxySheetBusy ? 'animate-spin' : ''}`} />单独重测
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="w-full justify-start border-destructive/40 text-destructive hover:bg-destructive/10"
+                  onClick={() => handleDeleteProxyBase(proxySheet.baseUrl)}
+                >
+                  <Trash2 className="w-3.5 h-3.5 mr-2" />删除（以后测速跳过它）
+                </Button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* 编辑资料 Dialog */}
       {user && <EditProfileDialog open={editOpen} onOpenChange={setEditOpen} />}

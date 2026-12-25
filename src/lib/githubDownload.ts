@@ -7,6 +7,8 @@ const DOWNLOAD_PROXY_ENABLED_KEY = 'github_download_wget_la';
 const DOWNLOAD_PROXY_URL_KEY = 'github_download_accel_url';
 const DOWNLOAD_PROXY_AUTO_KEY = 'github_download_proxy_auto';
 const DOWNLOAD_PROXY_CACHE_KEY = 'github_download_proxy_fastest_v2';
+const DOWNLOAD_PROXY_HIDDEN_KEY = 'github_download_proxy_hidden_v1';
+const DOWNLOAD_PROXY_EXTRA_KEY = 'github_download_proxy_extra_v1';
 const PROXY_SAMPLES = {
   raw: 'https://raw.githubusercontent.com/octocat/Hello-World/master/README',
   release: 'https://github.com/qq5855144/GitHubM/releases/download/v1.0.702/github-manager-v1.0.702.apk',
@@ -34,6 +36,31 @@ export const DOWNLOAD_PROXY_PRESETS = [
   { name: 'hub.gitmirror.com', baseUrl: 'https://hub.gitmirror.com/' },
   { name: 'mirror.ghproxy.com', baseUrl: 'https://mirror.ghproxy.com/' },
 ] as const;
+
+function readBaseList(key: string): string[] {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
+  } catch {
+    return [];
+  }
+}
+
+function writeBaseList(key: string, list: string[]): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(Array.from(new Set(list))));
+  } catch { /* ignore */ }
+}
+
+function clearFastestProxyCache(): void {
+  try {
+    localStorage.removeItem(`${DOWNLOAD_PROXY_CACHE_KEY}_raw`);
+    localStorage.removeItem(`${DOWNLOAD_PROXY_CACHE_KEY}_release`);
+  } catch { /* ignore */ }
+}
 
 export interface DownloadProxyTestResult {
   name: string;
@@ -104,6 +131,53 @@ function normalizeProxyBase(value: string): string {
   return `${clean.replace(/\/+$/, '')}/`;
 }
 
+/** 代理显示名：取域名部分 */
+export function proxyDisplayName(baseUrl: string): string {
+  const clean = normalizeProxyBase(baseUrl);
+  return clean.replace(/^https?:\/\//i, '').replace(/\/.*$/, '') || clean;
+}
+
+/** 用户删除掉的代理（只影响候选列表，不改源码里的内置预设） */
+export function getHiddenProxyBases(): string[] {
+  return readBaseList(DOWNLOAD_PROXY_HIDDEN_KEY).map((item) => normalizeProxyBase(item)).filter(Boolean);
+}
+
+/** 用户手动添加的代理 */
+export function getExtraProxyBases(): string[] {
+  return readBaseList(DOWNLOAD_PROXY_EXTRA_KEY).map((item) => normalizeProxyBase(item)).filter(Boolean);
+}
+
+/** 从候选列表移除：进隐藏名单，并从自定义列表里删掉 */
+export function hideProxyBase(baseUrl: string): void {
+  const base = normalizeProxyBase(baseUrl);
+  if (!base) return;
+  const hidden = getHiddenProxyBases();
+  if (!hidden.includes(base)) hidden.push(base);
+  writeBaseList(DOWNLOAD_PROXY_HIDDEN_KEY, hidden);
+  writeBaseList(DOWNLOAD_PROXY_EXTRA_KEY, getExtraProxyBases().filter((item) => item !== base));
+  clearFastestProxyCache();
+}
+
+/** 一键恢复所有被删除的代理 */
+export function restoreHiddenProxyBases(): void {
+  writeBaseList(DOWNLOAD_PROXY_HIDDEN_KEY, []);
+  clearFastestProxyCache();
+}
+
+/** 添加一个代理，已存在则返回 false */
+export function addProxyBase(baseUrl: string): boolean {
+  const base = normalizeProxyBase(baseUrl);
+  if (!base) return false;
+  const existing = getDownloadProxyCandidates().map((item) => item.baseUrl);
+  if (existing.includes(base)) return false;
+  const extra = getExtraProxyBases();
+  if (!extra.includes(base)) extra.push(base);
+  writeBaseList(DOWNLOAD_PROXY_EXTRA_KEY, extra);
+  writeBaseList(DOWNLOAD_PROXY_HIDDEN_KEY, getHiddenProxyBases().filter((item) => item !== base));
+  clearFastestProxyCache();
+  return true;
+}
+
 /** 用指定代理前缀/模板包装 URL */
 export function toProxyUrl(baseUrl: string, url: string): string {
   if (!/^https?:\/\//i.test(url)) return url;
@@ -119,14 +193,21 @@ export function toDownloadProxyUrl(url: string): string {
   return toProxyUrl(getDownloadProxyUrl(), url);
 }
 
-/** 候选列表：内置预设 + 用户自定义代理 */
+/** 候选列表：内置预设（跳过已删除的） + 用户添加的代理 */
 export function getDownloadProxyCandidates(): Array<{ name: string; baseUrl: string }> {
+  const hidden = getHiddenProxyBases();
   const candidates = new Map<string, string>();
   for (const preset of DOWNLOAD_PROXY_PRESETS) {
-    candidates.set(normalizeProxyBase(preset.baseUrl), preset.name);
+    const base = normalizeProxyBase(preset.baseUrl);
+    if (!base || hidden.includes(base)) continue;
+    candidates.set(base, preset.name);
+  }
+  for (const extra of getExtraProxyBases()) {
+    if (!extra || hidden.includes(extra) || candidates.has(extra)) continue;
+    candidates.set(extra, proxyDisplayName(extra));
   }
   const custom = normalizeProxyBase(getDownloadProxyUrl());
-  if (custom && !candidates.has(custom)) candidates.set(custom, '自定义代理');
+  if (custom && !hidden.includes(custom) && !candidates.has(custom)) candidates.set(custom, '自定义代理');
   return Array.from(candidates, ([baseUrl, name]) => ({ name, baseUrl }));
 }
 
@@ -178,6 +259,29 @@ async function testProxy(url: string, kind: ProxyKind, timeoutMs: number): Promi
   }
 }
 
+/** 单独测一个代理，不影响“最快”的选择结果 */
+export async function testDownloadProxy(
+  baseUrl: string,
+  options: { kind?: ProxyKind; timeoutMs?: number; name?: string } = {},
+): Promise<DownloadProxyTestResult> {
+  const { kind = 'release', timeoutMs = DEFAULT_PROXY_TEST_TIMEOUT } = options;
+  const base = normalizeProxyBase(baseUrl);
+  const name = options.name ?? proxyDisplayName(base);
+  const started = nowMs();
+  try {
+    await testProxy(toProxyUrl(base, PROXY_SAMPLES[kind]), kind, timeoutMs);
+    return { name, baseUrl: base, ok: true, latencyMs: Math.max(1, Math.round(nowMs() - started)) };
+  } catch (err) {
+    return {
+      name,
+      baseUrl: base,
+      ok: false,
+      latencyMs: Math.max(1, Math.round(nowMs() - started)),
+      error: err instanceof Error ? err.message : '测试失败',
+    };
+  }
+}
+
 export function getCachedFastestDownloadProxy(kind: ProxyKind = 'release'): FastestDownloadProxy | null {
   try {
     const raw = localStorage.getItem(`${DOWNLOAD_PROXY_CACHE_KEY}_${kind}`);
@@ -224,7 +328,8 @@ export function testFastestDownloadProxy(options: { kind?: ProxyKind; timeoutMs?
       .filter((result) => result.ok)
       .sort((a, b) => a.latencyMs - b.latencyMs);
     const best = successful[0];
-    const fallbackBase = normalizeProxyBase(getDownloadProxyUrl()) || DEFAULT_DOWNLOAD_PROXY_URL;
+    const fallbackRaw = normalizeProxyBase(getDownloadProxyUrl());
+    const fallbackBase = fallbackRaw && !getHiddenProxyBases().includes(fallbackRaw) ? fallbackRaw : '';
     const selected: FastestDownloadProxy = best
       ? {
           name: best.name,
