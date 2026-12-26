@@ -60,7 +60,7 @@ class ViewportTranslator {
   private translatedNodes: Set<Text> = new Set();
   private timer: number | null = null;
 
-  /** 本轮是否已经弹过"翻译完成"提示 */
+  /** 本轮翻完是否已经通知过一次订阅者 */
   private notified = false;
   /** 上次弹提示之后又新出现了多少条待翻文本（够多就认为换了一页，允许再弹一次） */
   private sinceNotify = 0;
@@ -496,7 +496,7 @@ class ViewportTranslator {
     }
   }
 
-  /** 整页翻完时弹一次居中的"翻译完成"，并通知订阅者解锁朗读 */
+  /** 整页翻完时通知订阅者解锁朗读（不再弹任何提示） */
   private maybeAnnounceDone() {
     if (this.targetLang === 'off') return;
     if (this.scope !== 'full') return;
@@ -506,52 +506,9 @@ class ViewportTranslator {
     if (this.notified) return;
     this.notified = true;
     this.sinceNotify = 0;
-    this.showDoneToast();
     this.notify();
   }
 
-  /** 居中提示：大字、1.5 秒后自动淡出，不拦截点击 */
-  private showDoneToast() {
-    if (typeof document === 'undefined') return;
-    const old = document.getElementById('ghm-translate-done');
-    if (old) old.remove();
-
-    const el = document.createElement('div');
-    el.id = 'ghm-translate-done';
-    el.textContent = '翻译完成';
-    el.style.cssText = [
-      'position:fixed',
-      'left:50%',
-      'top:50%',
-      'transform:translate(-50%,-50%) scale(.92)',
-      'z-index:2147483000',
-      'padding:18px 36px',
-      'border-radius:16px',
-      'background:rgba(28,28,30,.9)',
-      'color:#fff',
-      'font-size:21px',
-      'font-weight:600',
-      'letter-spacing:3px',
-      'box-shadow:0 12px 40px rgba(0,0,0,.4)',
-      'backdrop-filter:blur(6px)',
-      'opacity:0',
-      'transition:opacity .18s ease,transform .18s ease',
-      'pointer-events:none',
-      'user-select:none',
-    ].join(';');
-    document.body.appendChild(el);
-
-    window.requestAnimationFrame(() => {
-      el.style.opacity = '1';
-      el.style.transform = 'translate(-50%,-50%) scale(1)';
-    });
-
-    window.setTimeout(() => {
-      el.style.opacity = '0';
-      el.style.transform = 'translate(-50%,-50%) scale(.96)';
-      window.setTimeout(() => el.remove(), 320);
-    }, 1500);
-  }
 }
 
 export const viewportTranslator = new ViewportTranslator();
