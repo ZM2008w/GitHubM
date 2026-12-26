@@ -26,6 +26,7 @@ import {
   ChevronRight,
   DollarSign,
   Download,
+  Languages,
   TrendingUp,
   Copy,
   Plus,
@@ -63,6 +64,19 @@ import { formatCostUsd, getModelPrice, SOURCES } from '@/components/ai/modelPric
 import { fetchVisitStats, formatVisitTime, type DailyStats, type VisitSummary, type VisitStatsSource } from '@/lib/visitStats';
 import { VISIT_WINDOW_MINUTES } from '../../shared/visitStatsClock';
 import { getSecureItem } from '@/lib/secureStorage';
+import {
+  clearTranslateCache,
+  getNiutransKey,
+  getTranslateCacheLimit,
+  getTranslateCacheSize,
+  getTranslateEngine,
+  setNiutransKey,
+  setTranslateCacheLimit,
+  setTranslateEngine,
+  testTranslateEngine,
+  TRANSLATE_ENGINE_LABELS,
+  type TranslateEngineId,
+} from '@/lib/api/translation';
 import {
   DEFAULT_DOWNLOAD_PROXY_URL,
   addProxyBase,
@@ -301,6 +315,12 @@ export default function SettingsPage() {
   const [proxyTesting, setProxyTesting] = useState(false);
   const [proxyTestResults, setProxyTestResults] = useState<DownloadProxyTestResult[]>([]);
   const [selectedProxy, setSelectedProxy] = useState<FastestDownloadProxy | null>(() => getCachedFastestDownloadProxy());
+  const [primaryEngine, setPrimaryEngineState] = useState<TranslateEngineId>(() => getTranslateEngine('primary'));
+  const [backupEngine, setBackupEngineState] = useState<TranslateEngineId>(() => getTranslateEngine('backup'));
+  const [niutransKeyDraft, setNiutransKeyDraft] = useState(() => getNiutransKey());
+  const [niutransTesting, setNiutransTesting] = useState(false);
+  const [cacheLimitDraft, setCacheLimitDraft] = useState(() => String(getTranslateCacheLimit()));
+  const [cacheSize, setCacheSizeState] = useState(() => getTranslateCacheSize());
   const [proxySheet, setProxySheet] = useState<DownloadProxyTestResult | null>(null);
   const [proxyEditMode, setProxyEditMode] = useState(false);
   const [proxyEditDraft, setProxyEditDraft] = useState('');
@@ -645,6 +665,54 @@ export default function SettingsPage() {
     restoreHiddenProxyBases();
     syncProxyListState();
     toast.success('已恢复全部被删除的代理');
+  };
+
+  const handlePickTranslateEngine = (which: 'primary' | 'backup', engine: TranslateEngineId) => {
+    setTranslateEngine(which, engine);
+    if (which === 'primary') setPrimaryEngineState(engine);
+    else setBackupEngineState(engine);
+    toast.success(`${which === 'primary' ? '默认' : '备用'}引擎已设为${TRANSLATE_ENGINE_LABELS[engine]}`);
+  };
+
+  const handleSaveNiutransKey = () => {
+    setNiutransKey(niutransKeyDraft);
+    setNiutransKeyDraft(getNiutransKey());
+    toast.success(niutransKeyDraft.trim() ? '小牛翻译 API Key 已保存' : '已清空小牛翻译 API Key');
+  };
+
+  const handleTestNiutrans = async () => {
+    setNiutransKey(niutransKeyDraft);
+    if (!getNiutransKey()) {
+      toast.error('先填小牛翻译的 API Key');
+      return;
+    }
+    setNiutransTesting(true);
+    try {
+      const text = await testTranslateEngine('niutrans');
+      toast.success(`小牛翻译能用：${text}`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '小牛翻译测试失败');
+    } finally {
+      setNiutransTesting(false);
+    }
+  };
+
+  const handleSaveCacheLimit = () => {
+    const next = Number(cacheLimitDraft);
+    if (!Number.isFinite(next) || next < 100) {
+      toast.error('缓存条数至少 100');
+      return;
+    }
+    setTranslateCacheLimit(next);
+    setCacheLimitDraft(String(getTranslateCacheLimit()));
+    setCacheSizeState(getTranslateCacheSize());
+    toast.success(`翻译缓存上限已设为 ${getTranslateCacheLimit()} 条`);
+  };
+
+  const handleClearTranslateCache = () => {
+    clearTranslateCache();
+    setCacheSizeState(0);
+    toast.success('翻译缓存已清空');
   };
 
   return (
@@ -1128,6 +1196,125 @@ export default function SettingsPage() {
           <p className="flex items-start gap-1.5">
             <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
             文件下载与 Release 附件使用此配置；根目录 ZIP（codeload）、GitHub API 目录打包与 Actions Artifacts 仍走直连。
+          </p>
+        </div>
+      </SectionGroup>
+
+      {/* ── 分组：翻译 ──────────────────────────────────────────────────── */}
+      <SectionGroup
+        id="translate"
+        title="翻译"
+        icon={<Languages className="w-4 h-4" />}
+        collapsed={collapsed['translate'] ?? true}
+        onToggle={toggleSection}
+      >
+        <div className="space-y-2">
+          <p className="text-sm font-medium text-foreground">默认引擎</p>
+          <div className="flex flex-wrap gap-2">
+            {(['niutrans', 'microsoft'] as const).map((engine) => (
+              <Button
+                key={engine}
+                size="sm"
+                variant={primaryEngine === engine ? 'default' : 'outline'}
+                className={primaryEngine === engine ? 'bg-primary text-primary-foreground' : 'border-border hover:bg-secondary'}
+                onClick={() => handlePickTranslateEngine('primary', engine)}
+              >
+                {TRANSLATE_ENGINE_LABELS[engine]}
+              </Button>
+            ))}
+          </div>
+          <p className="text-xs text-muted-foreground leading-relaxed">
+            先用默认引擎；它翻不出来的句子自动交给备用引擎，两边都挂才保留原文。
+          </p>
+        </div>
+
+        <div className="space-y-2">
+          <p className="text-sm font-medium text-foreground">备用引擎</p>
+          <div className="flex flex-wrap gap-2">
+            {(['microsoft', 'niutrans', 'off'] as const).map((engine) => (
+              <Button
+                key={engine}
+                size="sm"
+                variant={backupEngine === engine ? 'default' : 'outline'}
+                className={backupEngine === engine ? 'bg-primary text-primary-foreground' : 'border-border hover:bg-secondary'}
+                onClick={() => handlePickTranslateEngine('backup', engine)}
+              >
+                {TRANSLATE_ENGINE_LABELS[engine]}
+              </Button>
+            ))}
+          </div>
+        </div>
+
+        <div className="space-y-2">
+          <Label className="text-xs font-medium text-muted-foreground">小牛翻译 API Key</Label>
+          <Input
+            value={niutransKeyDraft}
+            onChange={(event) => setNiutransKeyDraft(event.target.value)}
+            placeholder="在小牛控制台复制 API-KEY 填这里"
+            className="bg-secondary border-border text-foreground font-mono text-sm"
+            spellCheck={false}
+          />
+          <p className="text-[11px] text-muted-foreground leading-relaxed">
+            只存在本机，不上传。免费接口单次 2000 字符、每秒 5 次；没填 Key 时默认引擎会自动跳过小牛。
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              className="bg-primary text-primary-foreground hover:bg-primary/90"
+              onClick={handleSaveNiutransKey}
+            >
+              保存 Key
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              className="border-border hover:bg-secondary"
+              onClick={() => void handleTestNiutrans()}
+              disabled={niutransTesting}
+            >
+              <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${niutransTesting ? 'animate-spin' : ''}`} />
+              {niutransTesting ? '测试中…' : '测试'}
+            </Button>
+          </div>
+        </div>
+
+        <div className="space-y-2">
+          <p className="text-sm font-medium text-foreground">翻译缓存</p>
+          <p className="text-xs text-muted-foreground leading-relaxed">
+            翻过的句子存在本机，两个引擎共用同一份，重复内容不再消耗额度。现在有 {cacheSize} 条。
+          </p>
+          <div className="flex items-center gap-2">
+            <Input
+              value={cacheLimitDraft}
+              onChange={(event) => setCacheLimitDraft(event.target.value)}
+              inputMode="numeric"
+              placeholder="10000"
+              className="bg-secondary border-border text-foreground font-mono text-sm"
+              spellCheck={false}
+            />
+            <Button
+              size="sm"
+              variant="outline"
+              className="shrink-0 border-border hover:bg-secondary"
+              onClick={handleSaveCacheLimit}
+            >
+              保存上限
+            </Button>
+          </div>
+          <Button
+            size="sm"
+            variant="outline"
+            className="w-full border-destructive/40 text-destructive hover:bg-destructive/10"
+            onClick={handleClearTranslateCache}
+          >
+            <Trash2 className="w-3.5 h-3.5 mr-1.5" />清空翻译缓存
+          </Button>
+        </div>
+
+        <div className="rounded-lg border border-border/60 bg-secondary/40 p-3 text-xs text-muted-foreground space-y-1.5 leading-relaxed">
+          <p className="flex items-start gap-1.5">
+            <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+            微软引擎不用填 Key，但官方随时可能停用；小牛需要自己申请 Key，免费额度够个人用。
           </p>
         </div>
       </SectionGroup>
