@@ -49,6 +49,8 @@ const NIUTRANS_LANG: Record<string, string> = {
 const ENGINE_PRIMARY_KEY = 'githubm_translate_engine_primary';
 const ENGINE_BACKUP_KEY = 'githubm_translate_engine_backup';
 const NIUTRANS_KEY = 'githubm_translate_niutrans_apikey';
+/** 翻译范围：full=整页翻完，viewport=只翻滚动到的地方 */
+const SCOPE_KEY = 'githubm_translate_scope';
 
 const NIUTRANS_ENDPOINT = 'https://free.niutrans.com/NiuTransServer/translation';
 const MICROSOFT_ENDPOINT = 'https://edge.microsoft.com/translate/translatetext';
@@ -93,6 +95,33 @@ export function setNiutransKey(key: string): void {
 /** 小牛是否可用（填了 Key 才算） */
 export function isNiutransReady(): boolean {
   return getNiutransKey().length > 0;
+}
+
+/** 翻译范围类型 */
+export type TranslateScope = 'full' | 'viewport';
+export const TRANSLATE_SCOPE_LABELS: Record<TranslateScope, string> = {
+  full: '整页翻译',
+  viewport: '只翻当前屏',
+};
+
+/** 读翻译范围（默认整页） */
+export function getTranslateScope(): TranslateScope {
+  try {
+    const v = localStorage.getItem(SCOPE_KEY);
+    if (v === 'viewport' || v === 'full') return v;
+  } catch {
+    /* ignore */
+  }
+  return 'full';
+}
+
+/** 写翻译范围 */
+export function setTranslateScope(scope: TranslateScope): void {
+  try {
+    localStorage.setItem(SCOPE_KEY, scope);
+  } catch {
+    /* ignore */
+  }
 }
 
 /**
@@ -227,8 +256,10 @@ export function clearTranslateCache(): void {
 /** 单批上限：条数与字符数（微软单条约 900 字符，整批约 4 万） */
 const MAX_LINES_PER_BATCH = 40;
 const MAX_CHARS_PER_BATCH = 3000;
-/** 并发批次数 */
-const CONCURRENCY = 2;
+/** 并发批次数：微软单批 40 行已够快，并发 2 稳妥 */
+const MS_CONCURRENCY = 2;
+/** 小牛是一条一条发，并发 4 逼近免费接口 QPS 5 但留余量 */
+const NIUTRANS_CONCURRENCY = 4;
 
 /** 检测文本主语言（auto 时用于挑源语言）：含中日韩字符视为中文 */
 function detectSource(text: string): string {
@@ -319,7 +350,7 @@ async function runMicrosoft(lines: string[], src: string | null, dst: string): P
   let cursor = 0;
   let lastError: Error | null = null;
 
-  const workers = Array.from({ length: Math.min(CONCURRENCY, chunks.length) }, async () => {
+  const workers = Array.from({ length: Math.min(MS_CONCURRENCY, chunks.length) }, async () => {
     while (cursor < chunks.length) {
       const chunk = chunks[cursor++];
       try {
@@ -352,7 +383,7 @@ async function runNiutrans(lines: string[], src: string | null, dst: string): Pr
   let cursor = 0;
   let lastError: Error | null = null;
 
-  const workers = Array.from({ length: Math.min(CONCURRENCY, lines.length) }, async () => {
+  const workers = Array.from({ length: Math.min(NIUTRANS_CONCURRENCY, lines.length) }, async () => {
     while (cursor < lines.length) {
       const i = cursor++;
       try {

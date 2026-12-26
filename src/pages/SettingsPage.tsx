@@ -47,6 +47,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { useAuth } from '@/contexts/AuthContext';
+import { viewportTranslator } from '@/lib/auto-translator';
 import {
   useTheme,
   type ThemeMode,
@@ -75,7 +76,11 @@ import {
   setTranslateEngine,
   testTranslateEngine,
   TRANSLATE_ENGINE_LABELS,
+  getTranslateScope,
+  setTranslateScope,
+  TRANSLATE_SCOPE_LABELS,
   type TranslateEngineId,
+  type TranslateScope,
 } from '@/lib/api/translation';
 import {
   DEFAULT_DOWNLOAD_PROXY_URL,
@@ -316,6 +321,7 @@ export default function SettingsPage() {
   const [proxyTestResults, setProxyTestResults] = useState<DownloadProxyTestResult[]>([]);
   const [selectedProxy, setSelectedProxy] = useState<FastestDownloadProxy | null>(() => getCachedFastestDownloadProxy());
   const [primaryEngine, setPrimaryEngineState] = useState<TranslateEngineId>(() => getTranslateEngine('primary'));
+  const [translateScope, setTranslateScopeState] = useState<TranslateScope>(() => getTranslateScope());
   const [backupEngine, setBackupEngineState] = useState<TranslateEngineId>(() => getTranslateEngine('backup'));
   const [niutransKeyDraft, setNiutransKeyDraft] = useState(() => getNiutransKey());
   const [niutransTesting, setNiutransTesting] = useState(false);
@@ -672,6 +678,17 @@ export default function SettingsPage() {
     if (which === 'primary') setPrimaryEngineState(engine);
     else setBackupEngineState(engine);
     toast.success(`${which === 'primary' ? '默认' : '备用'}引擎已设为${TRANSLATE_ENGINE_LABELS[engine]}`);
+  };
+
+  const handlePickTranslateScope = (scope: TranslateScope) => {
+    setTranslateScope(scope);
+    setTranslateScopeState(scope);
+    try {
+      viewportTranslator.refreshScope();
+    } catch {
+      /* 翻译器没起来也不影响设置保存 */
+    }
+    toast.success(`翻译范围已设为${TRANSLATE_SCOPE_LABELS[scope]}`);
   };
 
   const handleSaveNiutransKey = () => {
@@ -1243,6 +1260,26 @@ export default function SettingsPage() {
               </Button>
             ))}
           </div>
+        </div>
+
+        <div className="space-y-2">
+          <p className="text-sm font-medium text-foreground">翻译范围</p>
+          <div className="flex flex-wrap gap-2">
+            {(['full', 'viewport'] as const).map((scope) => (
+              <Button
+                key={scope}
+                size="sm"
+                variant={translateScope === scope ? 'default' : 'outline'}
+                className={translateScope === scope ? 'bg-primary text-primary-foreground' : 'border-border hover:bg-secondary'}
+                onClick={() => handlePickTranslateScope(scope)}
+              >
+                {TRANSLATE_SCOPE_LABELS[scope]}
+              </Button>
+            ))}
+          </div>
+          <p className="text-xs text-muted-foreground leading-relaxed">
+            整页翻译：进页面就把整个文档翻完，翻完会弹一下提示；只翻当前屏：滚到哪翻到哪。
+          </p>
         </div>
 
         <div className="space-y-2">

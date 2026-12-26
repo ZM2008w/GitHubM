@@ -1,4 +1,9 @@
-import { translateText, TranslateLang } from './api/translation';
+import {
+  translateText,
+  TranslateLang,
+  getTranslateScope,
+  type TranslateScope,
+} from './api/translation';
 
 function shouldTranslate(text: string, targetLang: TranslateLang): boolean {
   if (!text || text.length < 2) return false;
@@ -28,9 +33,22 @@ const MAX_BATCH = 50;
 const BASE_BACKOFF_MS = 500;
 /** 最大退避延迟（ms） */
 const MAX_BACKOFF_MS = 8000;
+/** 新内容累积到这个条数才认为"换了一页"，允许再弹一次完成提示 */
+const RENOTIFY_THRESHOLD = 6;
+
+/** 对外暴露的翻译状态（朗读按钮据此上锁） */
+export interface TranslateStatus {
+  /** 翻译是否处于开启状态 */
+  active: boolean;
+  /** 还剩多少条没翻 */
+  pending: number;
+  /** 整页是否已经翻完（关闭翻译时视为 true，不阻塞朗读） */
+  done: boolean;
+}
 
 class ViewportTranslator {
   private targetLang: TranslateLang | 'off' = 'off';
+  private scope: TranslateScope = 'full';
   private observer: IntersectionObserver | null = null;
   private mutationObserver: MutationObserver | null = null;
 
@@ -41,6 +59,15 @@ class ViewportTranslator {
   /** 已翻译节点强引用集合：用于关闭翻译时还原 + 防循环 */
   private translatedNodes: Set<Text> = new Set();
   private timer: number | null = null;
+
+  /** 本轮是否已经弹过"翻译完成"提示 */
+  private notified = false;
+  /** 上次弹提示之后又新出现了多少条待翻文本（够多就认为换了一页，允许再弹一次） */
+  private sinceNotify = 0;
+  /** 是否已经做过一次全量扫描 */
+  private scanned = false;
+
+  private listeners: Set<(status: TranslateStatus) => void> = new Set();
 
   /**
    * 翻译结果缓存（原文 → 译文）。
@@ -60,6 +87,34 @@ class ViewportTranslator {
     this.mutationObserver = new MutationObserver(this.handleMutations.bind(this));
   }
 
+  // ── 状态订阅（React 侧用）──────────────────────────────────────────────
+  public getStatus(): TranslateStatus {
+    const active = this.targetLang !== 'off';
+    const pending = this.pendingNodes.size + (this.translating ? 1 : 0);
+    // 只翻当前屏时不存在"翻完"这一刻，不锁朗读；整页模式必须等翻完
+    const done = !active || this.scope !== 'full' || (this.scanned && pending === 0);
+    return { active, pending, done };
+  }
+
+  public subscribe(cb: (status: TranslateStatus) => void): () => void {
+    this.listeners.add(cb);
+    cb(this.getStatus());
+    return () => {
+      this.listeners.delete(cb);
+    };
+  }
+
+  private notify() {
+    const status = this.getStatus();
+    this.listeners.forEach((cb) => {
+      try {
+        cb(status);
+      } catch {
+        /* ignore */
+      }
+    });
+  }
+
   public setConfig(targetLang: TranslateLang | 'off') {
     if (this.targetLang === targetLang) return;
     this.targetLang = targetLang;
@@ -67,22 +122,44 @@ class ViewportTranslator {
     if (targetLang === 'off') {
       this.stop();
       this.restoreAll();
+      this.scanned = false;
+      this.notify();
     } else {
       this.failRounds = 0;
+      this.notified = false;
       this.start();
     }
   }
 
+  /** 切换翻译范围后重新开始（整页 ↔ 当前屏） */
+  public refreshScope() {
+    this.scope = getTranslateScope();
+    if (this.targetLang === 'off') return;
+    this.stop();
+    this.pendingNodes.clear();
+    this.scanned = false;
+    this.notified = false;
+    this.start();
+  }
+
   private start() {
     if (!this.observer || !this.mutationObserver) return;
+    this.scope = getTranslateScope();
+
     // 观察整个文档的变化
     this.mutationObserver.observe(document.body, {
       childList: true,
       subtree: true,
       characterData: true,
     });
+
     // 初始扫描
-    this.scanAndObserve(document.body);
+    if (this.scope === 'full') {
+      this.scanAllAndEnqueue();
+    } else {
+      this.scanAndObserve(document.body);
+    }
+    this.notify();
   }
 
   private stop() {
@@ -122,39 +199,100 @@ class ViewportTranslator {
     }
   }
 
-  private scanAndObserve(root: Node) {
-    if (this.targetLang === 'off') return;
-
-    const walker = document.createTreeWalker(
-      root,
-      NodeFilter.SHOW_TEXT,
-      {
-        acceptNode: (node) => {
-          // 排除 script, style, code, pre 等标签内的文本
-          const parent = node.parentElement;
-          if (parent && ['SCRIPT', 'STYLE', 'CODE', 'PRE', 'NOSCRIPT'].includes(parent.tagName)) {
-            return NodeFilter.FILTER_REJECT;
-          }
-          if (!node.nodeValue?.trim()) return NodeFilter.FILTER_REJECT;
-          return NodeFilter.FILTER_ACCEPT;
+  /** 收集 root 下所有待翻文本节点（不区分是否在视口内） */
+  private collectNodes(root: Node, out: Text[]) {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode: (node) => {
+        // 排除 script, style, code, pre 等标签内的文本
+        const parent = node.parentElement;
+        if (parent && ['SCRIPT', 'STYLE', 'CODE', 'PRE', 'NOSCRIPT'].includes(parent.tagName)) {
+          return NodeFilter.FILTER_REJECT;
         }
-      }
-    );
+        if (!node.nodeValue?.trim()) return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
 
     let node;
     while ((node = walker.nextNode())) {
       const textNode = node as Text;
       if (this.translatedNodes.has(textNode)) continue;
-
       const text = textNode.nodeValue || '';
       if (shouldTranslate(text, this.targetLang as TranslateLang)) {
-        if (!this.originalTextMap.has(textNode)) {
-          this.originalTextMap.set(textNode, text);
-        }
-        if (textNode.parentElement) {
-          this.observer?.observe(textNode.parentElement);
-        }
+        out.push(textNode);
       }
+    }
+  }
+
+  /**
+   * 整页模式：把整个文档的待翻文本一次性入队。
+   * 先放进视口内的（用户马上能看到中文），其余按 DOM 顺序排在后面。
+   */
+  private scanAllAndEnqueue() {
+    if (this.targetLang === 'off') return;
+
+    const candidates: Text[] = [];
+    this.collectNodes(document.body, candidates);
+
+    const vh = window.innerHeight || document.documentElement.clientHeight;
+    const inView: Text[] = [];
+    const rest: Text[] = [];
+
+    candidates.forEach((node) => {
+      if (!this.originalTextMap.has(node)) {
+        this.originalTextMap.set(node, node.nodeValue || '');
+      }
+      const el = node.parentElement;
+      let visible = false;
+      if (el) {
+        const rect = el.getBoundingClientRect();
+        visible = rect.bottom > -100 && rect.top < vh + 100;
+      }
+      (visible ? inView : rest).push(node);
+    });
+
+    [...inView, ...rest].forEach((node) => this.pendingNodes.add(node));
+    this.scanned = true;
+
+    if (this.pendingNodes.size > 0) {
+      this.scheduleTranslation();
+    } else {
+      this.notify();
+    }
+  }
+
+  /** 新增待翻文本计数：攒够一定量说明换页了，允许再弹一次完成提示 */
+  private bumpSinceNotify(count: number) {
+    if (this.notified === false) return;
+    this.sinceNotify += count;
+    if (this.sinceNotify >= RENOTIFY_THRESHOLD) {
+      this.notified = false;
+      this.sinceNotify = 0;
+    }
+  }
+
+  private scanAndObserve(root: Node) {
+    if (this.targetLang === 'off') return;
+
+    const candidates: Text[] = [];
+    this.collectNodes(root, candidates);
+
+    candidates.forEach((textNode) => {
+      const text = textNode.nodeValue || '';
+      if (!this.originalTextMap.has(textNode)) {
+        this.originalTextMap.set(textNode, text);
+      }
+      if (this.scope === 'full') {
+        // 整页模式：新出现的节点直接入队，不再等滚动
+        this.pendingNodes.add(textNode);
+      } else if (textNode.parentElement) {
+        this.observer?.observe(textNode.parentElement);
+      }
+    });
+
+    if (this.scope === 'full' && candidates.length > 0) {
+      this.bumpSinceNotify(candidates.length);
+      this.scheduleTranslation();
     }
   }
 
@@ -173,7 +311,13 @@ class ViewportTranslator {
               const text = textNode.nodeValue || '';
               if (text.trim() && shouldTranslate(text, this.targetLang as TranslateLang)) {
                 this.originalTextMap.set(textNode, text);
-                this.observer?.observe(parent);
+                if (this.scope === 'full') {
+                  this.pendingNodes.add(textNode);
+                  this.bumpSinceNotify(1);
+                  this.scheduleTranslation();
+                } else {
+                  this.observer?.observe(parent);
+                }
               }
             }
           }
@@ -185,7 +329,12 @@ class ViewportTranslator {
         const text = textNode.nodeValue || '';
         if (text.trim() && shouldTranslate(text, this.targetLang as TranslateLang)) {
           this.originalTextMap.set(textNode, text);
-          if (textNode.parentElement) {
+          if (this.scope === 'full') {
+            this.pendingNodes.add(textNode);
+            this.bumpSinceNotify(1);
+            this.notify();
+            this.scheduleTranslation();
+          } else if (textNode.parentElement) {
             this.observer?.observe(textNode.parentElement);
           }
         }
@@ -219,7 +368,7 @@ class ViewportTranslator {
 
   private scheduleTranslation() {
     if (this.translating || this.pendingNodes.size === 0) {
-      if (!this.translating && this.timer === null) {
+      if (!this.translating && this.pendingNodes.size > 0 && this.timer === null) {
         this.timer = window.setTimeout(() => this.processPending(), 500);
       }
       return;
@@ -237,7 +386,12 @@ class ViewportTranslator {
   }
 
   private async processPending() {
-    if (this.pendingNodes.size === 0 || this.targetLang === 'off') return;
+    this.timer = null;
+    if (this.pendingNodes.size === 0 || this.targetLang === 'off') {
+      this.notify();
+      this.maybeAnnounceDone();
+      return;
+    }
 
     this.translating = true;
     this.pruneDetachedNodes();
@@ -245,6 +399,7 @@ class ViewportTranslator {
     // 取出最多 50 个节点进行翻译，防止超限
     const batch = Array.from(this.pendingNodes).slice(0, MAX_BATCH);
     batch.forEach(n => this.pendingNodes.delete(n));
+    this.notify();
 
     // 提取纯文本（去除换行，因为翻译 API 遇到换行可能拆分导致不匹配）
     const nodeTextList = batch.map(n => ({
@@ -256,6 +411,7 @@ class ViewportTranslator {
     if (nodeTextList.length === 0) {
       this.translating = false;
       this.scheduleTranslation();
+      this.maybeAnnounceDone();
       return;
     }
 
@@ -281,6 +437,7 @@ class ViewportTranslator {
       this.failRounds = 0;
       this.translating = false;
       this.scheduleTranslation();
+      this.maybeAnnounceDone();
       return;
     }
 
@@ -334,7 +491,66 @@ class ViewportTranslator {
     } finally {
       this.translating = false;
       this.scheduleTranslation();
+      this.notify();
+      this.maybeAnnounceDone();
     }
+  }
+
+  /** 整页翻完时弹一次居中的"翻译完成"，并通知订阅者解锁朗读 */
+  private maybeAnnounceDone() {
+    if (this.targetLang === 'off') return;
+    if (this.scope !== 'full') return;
+    if (!this.scanned) return;
+    if (this.translating || this.pendingNodes.size > 0 || this.timer !== null) return;
+
+    if (this.notified) return;
+    this.notified = true;
+    this.sinceNotify = 0;
+    this.showDoneToast();
+    this.notify();
+  }
+
+  /** 居中提示：大字、1.5 秒后自动淡出，不拦截点击 */
+  private showDoneToast() {
+    if (typeof document === 'undefined') return;
+    const old = document.getElementById('ghm-translate-done');
+    if (old) old.remove();
+
+    const el = document.createElement('div');
+    el.id = 'ghm-translate-done';
+    el.textContent = '翻译完成';
+    el.style.cssText = [
+      'position:fixed',
+      'left:50%',
+      'top:50%',
+      'transform:translate(-50%,-50%) scale(.92)',
+      'z-index:2147483000',
+      'padding:18px 36px',
+      'border-radius:16px',
+      'background:rgba(28,28,30,.9)',
+      'color:#fff',
+      'font-size:21px',
+      'font-weight:600',
+      'letter-spacing:3px',
+      'box-shadow:0 12px 40px rgba(0,0,0,.4)',
+      'backdrop-filter:blur(6px)',
+      'opacity:0',
+      'transition:opacity .18s ease,transform .18s ease',
+      'pointer-events:none',
+      'user-select:none',
+    ].join(';');
+    document.body.appendChild(el);
+
+    window.requestAnimationFrame(() => {
+      el.style.opacity = '1';
+      el.style.transform = 'translate(-50%,-50%) scale(1)';
+    });
+
+    window.setTimeout(() => {
+      el.style.opacity = '0';
+      el.style.transform = 'translate(-50%,-50%) scale(.96)';
+      window.setTimeout(() => el.remove(), 320);
+    }, 1500);
   }
 }
 

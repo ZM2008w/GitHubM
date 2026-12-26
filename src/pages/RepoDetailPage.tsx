@@ -32,7 +32,17 @@ import {
   Volume2,
   Square,
 } from 'lucide-react';
-import { ttsSpeak, ttsStop, ttsIsSpeaking, markdownToPlain, extractVisibleText } from '@/lib/tts';
+import {
+  ttsSpeak,
+  ttsStop,
+  ttsIsSpeaking,
+  ttsSpeakLong,
+  ttsStopLong,
+  ttsLongSpeaking,
+  markdownToPlain,
+  extractVisibleText,
+} from '@/lib/tts';
+import { viewportTranslator } from '@/lib/auto-translator';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -96,19 +106,22 @@ export default function RepoDetailPage() {
   const [readmePath, setReadmePath] = useState<string>('');
   // 朗读 README：Android 走系统 TTS，浏览器走 Web Speech
   const [ttsOn, setTtsOn] = useState(false);
+  // 整页翻译是否翻完：没翻完就把朗读按钮锁住，免得读到一半英文
+  const [trDone, setTrDone] = useState(true);
+  useEffect(() => viewportTranslator.subscribe((status) => setTrDone(status.done)), []);
   // README 渲染容器：朗读取这里「屏幕上实际显示的文字」，
   // 页面翻译成中文后这里就是中文，读出来也是中文（和 Via 浏览器的做法一致）
   const readmeRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (!ttsOn) return;
     const timer = window.setInterval(() => {
-      if (!ttsIsSpeaking()) setTtsOn(false);
+      if (!ttsLongSpeaking()) setTtsOn(false);
     }, 800);
     return () => window.clearInterval(timer);
   }, [ttsOn]);
   const handleReadAloud = () => {
     if (ttsOn) {
-      ttsStop();
+      ttsStopLong();
       setTtsOn(false);
       return;
     }
@@ -118,7 +131,7 @@ export default function RepoDetailPage() {
     const text = [repo?.full_name, body]
       .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
       .join('。');
-    if (ttsSpeak(text)) setTtsOn(true);
+    if (ttsSpeakLong(text, () => setTtsOn(false))) setTtsOn(true);
   };
   const [commits, setCommits] = useState<GitHubCommit[]>([]);
   const [languages, setLanguages] = useState<Record<string, number>>({});
@@ -642,11 +655,12 @@ export default function RepoDetailPage() {
                   size="sm"
                   variant="outline"
                   onClick={handleReadAloud}
-                  disabled={!readme}
+                  disabled={!readme || (!trDone && !ttsOn)}
                   className="gap-1.5"
+                  title={!trDone && !ttsOn ? '整页翻译还没翻完，翻完就能朗读' : undefined}
                 >
                   {ttsOn ? <Square className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-                  {ttsOn ? i18n.t('停止') : i18n.t('朗读')}
+                  {!trDone && !ttsOn && readme ? '翻译中…' : ttsOn ? i18n.t('停止') : i18n.t('朗读')}
                 </Button>
               </div>
               {readme ? (

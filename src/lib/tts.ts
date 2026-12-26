@@ -145,3 +145,149 @@ export function extractVisibleText(root: HTMLElement | null | undefined): string
   }
   return parts.join(' ').replace(/\s+/g, ' ').trim();
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 长文分段朗读
+// 安卓系统 TTS 单次能念的文本有上限（约 4000 字符，TextToSpeech.getMaxSpeechInputLength），
+// 超了会被截断或直接不出声。这里按句子切成若干小段，一段念完自动接下一段。
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** 每段最大字符数：留足余量，分段更顺 */
+const TTS_CHUNK_MAX = 800;
+
+let ttsQueue: string[] = [];
+let ttsIndex = 0;
+let ttsPollTimer: number | null = null;
+let ttsEndCallback: (() => void) | null = null;
+
+/** 按句读切段：优先在句末标点处断开，单句过长时硬切 */
+export function splitForTts(text: string, max = TTS_CHUNK_MAX): string[] {
+  const src = (text || '').replace(/\s+/g, ' ').trim();
+  if (!src) return [];
+
+  const sentences = src.match(/[^。！？；.!?;]+[。！？；.!?;]?/g) || [src];
+  const chunks: string[] = [];
+  let buf = '';
+
+  const flush = () => {
+    const t = buf.trim();
+    if (t) chunks.push(t);
+    buf = '';
+  };
+
+  sentences.forEach((raw) => {
+    const s = raw.trim();
+    if (!s) return;
+    if (s.length > max) {
+      flush();
+      for (let i = 0; i < s.length; i += max) {
+        chunks.push(s.slice(i, i + max));
+      }
+      return;
+    }
+    if ((buf + s).length > max) flush();
+    buf += s;
+  });
+  flush();
+
+  return chunks;
+}
+
+function clearTtsPoll() {
+  if (ttsPollTimer !== null) {
+    window.clearInterval(ttsPollTimer);
+    ttsPollTimer = null;
+  }
+}
+
+function finishTtsQueue() {
+  clearTtsPoll();
+  ttsQueue = [];
+  ttsIndex = 0;
+  const cb = ttsEndCallback;
+  ttsEndCallback = null;
+  if (cb) {
+    try {
+      cb();
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+function pumpTtsQueue() {
+  if (ttsIndex >= ttsQueue.length) {
+    finishTtsQueue();
+    return;
+  }
+  const segment = ttsQueue[ttsIndex++];
+  if (!ttsSpeak(segment)) {
+    // 这段发不出去，直接下一段
+    pumpTtsQueue();
+    return;
+  }
+  waitSegmentDone();
+}
+
+/** 轮询等待当前段念完（安卓 bridge 没有回调，只能问"还在念吗"） */
+function waitSegmentDone() {
+  clearTtsPoll();
+  let started = false;
+  let ticks = 0;
+  ttsPollTimer = window.setInterval(() => {
+    ticks += 1;
+    let speaking = false;
+    try {
+      speaking = ttsIsSpeaking();
+    } catch {
+      speaking = false;
+    }
+    if (speaking) {
+      started = true;
+      return;
+    }
+    // 念完了（先响过、现在静了）
+    if (started) {
+      clearTtsPoll();
+      pumpTtsQueue();
+      return;
+    }
+    // 迟迟没启动（短段可能在两次轮询之间就读完了），约 4.8 秒后跳过
+    if (ticks > 16) {
+      clearTtsPoll();
+      pumpTtsQueue();
+    }
+  }, 300);
+}
+
+/**
+ * 长文分段朗读。
+ * @param text 要念的全文
+ * @param onEnd 全部念完时回调（可用来把按钮切回"朗读"）
+ * @returns 是否成功开始
+ */
+export function ttsSpeakLong(text: string, onEnd?: () => void): boolean {
+  ttsStopLong();
+  const chunks = splitForTts(text);
+  if (chunks.length === 0) return false;
+
+  ttsQueue = chunks;
+  ttsIndex = 0;
+  ttsEndCallback = onEnd || null;
+  pumpTtsQueue();
+  return true;
+}
+
+/** 停止分段朗读（并清空队列） */
+export function ttsStopLong(): void {
+  clearTtsPoll();
+  ttsQueue = [];
+  ttsIndex = 0;
+  ttsEndCallback = null;
+  ttsStop();
+}
+
+/** 分段朗读是否还在进行（队列非空） */
+export function ttsLongSpeaking(): boolean {
+  return ttsIndex < ttsQueue.length || ttsIsSpeaking();
+}
