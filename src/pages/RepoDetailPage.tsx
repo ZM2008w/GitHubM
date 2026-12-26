@@ -106,9 +106,17 @@ export default function RepoDetailPage() {
   const [readmePath, setReadmePath] = useState<string>('');
   // 朗读 README：Android 走系统 TTS，浏览器走 Web Speech
   const [ttsOn, setTtsOn] = useState(false);
-  // 整页翻译是否翻完：没翻完就把朗读按钮锁住，免得读到一半英文
-  const [trDone, setTrDone] = useState(true);
-  useEffect(() => viewportTranslator.subscribe((status) => setTrDone(status.done)), []);
+  // 整页翻译状态：没翻完就把朗读按钮锁住，免得读到一半英文
+  const [trProgress, setTrProgress] = useState<{ done: boolean; total: number; pending: number }>({
+    done: true,
+    total: 0,
+    pending: 0,
+  });
+  const trDone = trProgress.done;
+  useEffect(
+    () => viewportTranslator.subscribe((s) => setTrProgress({ done: s.done, total: s.total, pending: s.pending })),
+    []
+  );
   // README 渲染容器：朗读取这里「屏幕上实际显示的文字」，
   // 页面翻译成中文后这里就是中文，读出来也是中文（和 Via 浏览器的做法一致）
   const readmeRef = useRef<HTMLDivElement | null>(null);
@@ -660,7 +668,13 @@ export default function RepoDetailPage() {
                   title={!trDone && !ttsOn ? '整页翻译还没翻完，翻完就能朗读' : undefined}
                 >
                   {ttsOn ? <Square className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-                  {!trDone && !ttsOn && readme ? '翻译中…' : ttsOn ? i18n.t('停止') : i18n.t('朗读')}
+                  {!trDone && !ttsOn && readme
+                    ? trProgress.total > 0
+                      ? `翻译中 ${trProgress.total - trProgress.pending}/${trProgress.total}`
+                      : '翻译中…'
+                    : ttsOn
+                      ? i18n.t('停止')
+                      : i18n.t('朗读')}
                 </Button>
               </div>
               {readme ? (

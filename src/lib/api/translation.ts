@@ -261,6 +261,20 @@ const MS_CONCURRENCY = 2;
 /** 小牛是一条一条发，并发 4 逼近免费接口 QPS 5 但留余量 */
 const NIUTRANS_CONCURRENCY = 4;
 
+/** 单次请求最长等待：5 秒不回来就换下一个引擎 */
+const REQUEST_TIMEOUT_MS = 5000;
+
+/** 带超时的 fetch（手机上网络一抖，裸 fetch 会一直挂着不返回） */
+async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = REQUEST_TIMEOUT_MS): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** 检测文本主语言（auto 时用于挑源语言）：含中日韩字符视为中文 */
 function detectSource(text: string): string {
   return /[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(text) ? 'zh-Hans' : 'en';
@@ -273,7 +287,7 @@ async function requestMicrosoftBatch(items: string[], src: string | null, dst: s
   params.set('to', dst);
   params.set('isEnterpriseClient', 'false');
 
-  const resp = await fetch(`${MICROSOFT_ENDPOINT}?${params.toString()}`, {
+  const resp = await fetchWithTimeout(`${MICROSOFT_ENDPOINT}?${params.toString()}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(items),
@@ -301,7 +315,7 @@ async function requestNiutransOne(text: string, src: string | null, dst: string)
   params.set('apikey', key);
   params.set('src_text', text);
 
-  const resp = await fetch(NIUTRANS_ENDPOINT, {
+  const resp = await fetchWithTimeout(NIUTRANS_ENDPOINT, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
     body: params.toString(),

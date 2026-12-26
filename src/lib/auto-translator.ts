@@ -25,6 +25,24 @@ function shouldTranslate(text: string, targetLang: TranslateLang): boolean {
   return false;
 }
 
+/** 元素是否不可见（display:none、收起的 tab 等）：整页翻的时候没必要翻它们，白白占队列 */
+function isHiddenElement(el: HTMLElement): boolean {
+  if (!el || !el.offsetParent) {
+    // offsetParent 为 null：可能是不参与布局，也可能是 fixed/sticky，要看计算样式
+  } else {
+    return false;
+  }
+  try {
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') return true;
+    if (style.position === 'fixed' || style.position === 'sticky') return false;
+    if (style.display === 'contents') return false;
+  } catch {
+    return false;
+  }
+  return true;
+}
+
 /** 连续失败后允许的最大重试轮数（超过后放弃本批，等待新内容触发） */
 const MAX_FAIL_ROUNDS = 4;
 /** 单批最大节点数 */
@@ -42,6 +60,8 @@ export interface TranslateStatus {
   active: boolean;
   /** 还剩多少条没翻 */
   pending: number;
+  /** 本轮一共要翻多少条 */
+  total: number;
   /** 整页是否已经翻完（关闭翻译时视为 true，不阻塞朗读） */
   done: boolean;
 }
@@ -62,6 +82,13 @@ class ViewportTranslator {
 
   /** 本轮翻完是否已经通知过一次订阅者 */
   private notified = false;
+  /** 本轮一共排进队列多少条（进度条用） */
+  private totalCount = 0;
+  /** 扫描后最多锁多久，到点强制放开朗读，剩下的后台慢慢翻 */
+  private hardUnlock = false;
+  private unlockTimer: number | null = null;
+  /** 默认引擎 5 秒 + 备用引擎 5 秒，还没翻出来就直接放开朗读 */
+  private static readonly HARD_UNLOCK_MS = 10000;
   /** 上次弹提示之后又新出现了多少条待翻文本（够多就认为换了一页，允许再弹一次） */
   private sinceNotify = 0;
   /** 是否已经做过一次全量扫描 */
@@ -90,10 +117,15 @@ class ViewportTranslator {
   // ── 状态订阅（React 侧用）──────────────────────────────────────────────
   public getStatus(): TranslateStatus {
     const active = this.targetLang !== 'off';
-    const pending = this.pendingNodes.size + (this.translating ? 1 : 0);
-    // 只翻当前屏时不存在"翻完"这一刻，不锁朗读；整页模式必须等翻完
-    const done = !active || this.scope !== 'full' || (this.scanned && pending === 0);
-    return { active, pending, done };
+    const pending = this.pendingNodes.size;
+    // 只翻当前屏时不存在"翻完"这一刻，不锁朗读；
+    // 整页模式必须"队列空了且不在翻"才算完，另外加超时兜底，防止请求挂住把按钮永久锁死
+    const done =
+      !active ||
+      this.scope !== 'full' ||
+      (this.scanned && pending === 0 && !this.translating) ||
+      this.hardUnlock;
+    return { active, pending, total: this.totalCount, done };
   }
 
   public subscribe(cb: (status: TranslateStatus) => void): () => void {
@@ -133,6 +165,7 @@ class ViewportTranslator {
 
   /** 切换翻译范围后重新开始（整页 ↔ 当前屏） */
   public refreshScope() {
+    this.totalCount = 0;
     this.scope = getTranslateScope();
     if (this.targetLang === 'off') return;
     this.stop();
@@ -153,6 +186,17 @@ class ViewportTranslator {
       characterData: true,
     });
 
+    // 兜底：整页模式最多锁这么久，到点放开朗读，剩下的后台继续翻
+    this.hardUnlock = false;
+    if (this.unlockTimer !== null) {
+      window.clearTimeout(this.unlockTimer);
+      this.unlockTimer = null;
+    }
+    this.unlockTimer = window.setTimeout(() => {
+      this.hardUnlock = true;
+      this.notify();
+    }, ViewportTranslator.HARD_UNLOCK_MS) as unknown as number;
+
     // 初始扫描
     if (this.scope === 'full') {
       this.scanAllAndEnqueue();
@@ -169,6 +213,10 @@ class ViewportTranslator {
     if (this.timer) {
       window.clearTimeout(this.timer);
       this.timer = null;
+    }
+    if (this.unlockTimer !== null) {
+      window.clearTimeout(this.unlockTimer);
+      this.unlockTimer = null;
     }
   }
 
@@ -209,6 +257,7 @@ class ViewportTranslator {
           return NodeFilter.FILTER_REJECT;
         }
         if (!node.nodeValue?.trim()) return NodeFilter.FILTER_REJECT;
+        if (parent && isHiddenElement(parent)) return NodeFilter.FILTER_REJECT;
         return NodeFilter.FILTER_ACCEPT;
       },
     });
@@ -252,6 +301,7 @@ class ViewportTranslator {
     });
 
     [...inView, ...rest].forEach((node) => this.pendingNodes.add(node));
+    this.totalCount = inView.length + rest.length;
     this.scanned = true;
 
     if (this.pendingNodes.size > 0) {
@@ -277,6 +327,7 @@ class ViewportTranslator {
     const candidates: Text[] = [];
     this.collectNodes(root, candidates);
 
+    this.totalCount += candidates.length;
     candidates.forEach((textNode) => {
       const text = textNode.nodeValue || '';
       if (!this.originalTextMap.has(textNode)) {
@@ -313,6 +364,7 @@ class ViewportTranslator {
                 this.originalTextMap.set(textNode, text);
                 if (this.scope === 'full') {
                   this.pendingNodes.add(textNode);
+                  this.totalCount += 1;
                   this.bumpSinceNotify(1);
                   this.scheduleTranslation();
                 } else {
@@ -485,6 +537,8 @@ class ViewportTranslator {
       if (this.failRounds < MAX_FAIL_ROUNDS) {
         this.failRounds++;
         batch.forEach(n => this.pendingNodes.add(n));
+        // 连续两轮都失败：两个引擎都试过了，说明这批翻不出来，直接放开朗读
+        if (this.failRounds >= 2) this.hardUnlock = true;
       } else {
         console.warn('[Translator] 放弃重试，等待新内容触发翻译');
       }
