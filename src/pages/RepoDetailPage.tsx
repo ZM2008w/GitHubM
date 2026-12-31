@@ -33,12 +33,9 @@ import {
   Square,
 } from 'lucide-react';
 import {
-  ttsSpeak,
-  ttsStop,
-  ttsIsSpeaking,
   ttsSpeakLong,
   ttsStopLong,
-  ttsLongSpeaking,
+  subscribeTtsActive,
   markdownToPlain,
   extractVisibleText,
 } from '@/lib/tts';
@@ -120,13 +117,8 @@ export default function RepoDetailPage() {
   // README 渲染容器：朗读取这里「屏幕上实际显示的文字」，
   // 页面翻译成中文后这里就是中文，读出来也是中文（和 Via 浏览器的做法一致）
   const readmeRef = useRef<HTMLDivElement | null>(null);
-  useEffect(() => {
-    if (!ttsOn) return;
-    const timer = window.setInterval(() => {
-      if (!ttsLongSpeaking()) setTtsOn(false);
-    }, 800);
-    return () => window.clearInterval(timer);
-  }, [ttsOn]);
+  // 朗读状态由 tts 模块统一广播：页面按钮和悬浮「停」按钮始终同步
+  useEffect(() => subscribeTtsActive(setTtsOn), []);
   const handleReadAloud = () => {
     if (ttsOn) {
       ttsStopLong();
@@ -139,7 +131,7 @@ export default function RepoDetailPage() {
     const text = [repo?.full_name, body]
       .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
       .join('。');
-    if (ttsSpeakLong(text, () => setTtsOn(false))) setTtsOn(true);
+    ttsSpeakLong(text, () => setTtsOn(false));
   };
   const [commits, setCommits] = useState<GitHubCommit[]>([]);
   const [languages, setLanguages] = useState<Record<string, number>>({});

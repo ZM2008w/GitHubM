@@ -10,6 +10,7 @@ import { GitHubRateLimitBanner } from '@/components/system/GitHubRateLimitBanner
 import LaunchUpdateChecker from '@/components/system/LaunchUpdateChecker';
 import RouteScrollManager from '@/components/system/RouteScrollManager';
 import BuildRunFab from '@/components/BuildRunFab';
+import TtsStopFab from '@/components/TtsStopFab';
 import { routes } from './routes';
 import { useChatViewport } from '@/hooks/use-chat-viewport';
 import { enableVisitRecovery, recordVisit, recordGlobalVisit } from '@/lib/visitStats';
@@ -119,6 +120,7 @@ function AppContent() {
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
       <BuildRunFab />
+      <TtsStopFab />
       <NetworkStatusBanner />
       <GitHubRateLimitBanner />
       <Toaster richColors position="top-right" />

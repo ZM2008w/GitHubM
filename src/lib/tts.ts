@@ -159,6 +159,34 @@ let ttsQueue: string[] = [];
 let ttsIndex = 0;
 let ttsPollTimer: number | null = null;
 let ttsEndCallback: (() => void) | null = null;
+let ttsActive = false;
+const ttsActiveListeners = new Set<(active: boolean) => void>();
+
+function setTtsActive(active: boolean): void {
+  if (ttsActive === active) return;
+  ttsActive = active;
+  ttsActiveListeners.forEach((listener) => {
+    try {
+      listener(active);
+    } catch {
+      /* ignore */
+    }
+  });
+}
+
+/** 当前是否正在进行长文朗读（全局状态，供悬浮停止按钮订阅） */
+export function isTtsLongActive(): boolean {
+  return ttsActive;
+}
+
+/** 订阅长文朗读开始/结束状态；返回取消订阅函数 */
+export function subscribeTtsActive(listener: (active: boolean) => void): () => void {
+  ttsActiveListeners.add(listener);
+  listener(ttsActive);
+  return () => {
+    ttsActiveListeners.delete(listener);
+  };
+}
 
 /** 按句读切段：优先在句末标点处断开，单句过长时硬切 */
 export function splitForTts(text: string, max = TTS_CHUNK_MAX): string[] {
@@ -204,6 +232,7 @@ function finishTtsQueue() {
   clearTtsPoll();
   ttsQueue = [];
   ttsIndex = 0;
+  setTtsActive(false);
   const cb = ttsEndCallback;
   ttsEndCallback = null;
   if (cb) {
@@ -274,6 +303,7 @@ export function ttsSpeakLong(text: string, onEnd?: () => void): boolean {
   ttsQueue = chunks;
   ttsIndex = 0;
   ttsEndCallback = onEnd || null;
+  setTtsActive(true);
   pumpTtsQueue();
   return true;
 }
@@ -284,6 +314,7 @@ export function ttsStopLong(): void {
   ttsQueue = [];
   ttsIndex = 0;
   ttsEndCallback = null;
+  setTtsActive(false);
   ttsStop();
 }
 
