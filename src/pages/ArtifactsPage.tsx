@@ -77,7 +77,6 @@ import i18n from "@/i18n";
 import { useAuth } from "@/contexts/AuthContext";
 import { isRepoOwner } from "@/lib/repoPermissions";
 import { getAssetIcon } from '@/lib/assetIcon';
-
 interface ReleasePublishResultDetail {
   success: boolean;
   message: string;
@@ -582,19 +581,34 @@ export default function ArtifactsPage() {
               <Zap className="w-3.5 h-3.5" />Artifacts
             </TabsTrigger>
           </TabsList>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="border border-border text-muted-foreground hover:bg-secondary h-8 shrink-0"
-            onClick={() => {
-              if (activeTab === 'releases') void loadReleases(1);
-              else void loadArtifacts();
-            }}
-            disabled={activeTab === 'releases' ? loadingReleases : loadingArtifacts}
-          >
-            <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${(activeTab === 'releases' ? loadingReleases : loadingArtifacts) ? 'animate-spin' : ''}`} />
-            {i18n.t('刷新')}
-          </Button>
+          <div className="flex items-center gap-2 shrink-0">
+            {canManage && (
+              <Button
+                variant="ghost"
+                size="sm"
+                className="border border-border text-muted-foreground hover:bg-secondary h-8 w-8 p-0"
+                onClick={() => navigate(`/repos/${owner}/${repo}/releases/upload`)}
+                title={i18n.t('上传产物到 Release')}
+                aria-label={i18n.t('上传产物到 Release')}
+              >
+                <Upload className="w-3.5 h-3.5" />
+              </Button>
+            )}
+            <Button
+              variant="ghost"
+              size="sm"
+              className="border border-border text-muted-foreground hover:bg-secondary h-8 w-8 p-0"
+              onClick={() => {
+                if (activeTab === 'releases') void loadReleases(1);
+                else void loadArtifacts();
+              }}
+              disabled={activeTab === 'releases' ? loadingReleases : loadingArtifacts}
+              title={i18n.t('刷新')}
+              aria-label={i18n.t('刷新')}
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${(activeTab === 'releases' ? loadingReleases : loadingArtifacts) ? 'animate-spin' : ''}`} />
+            </Button>
+          </div>
         </div>
 
         {/* Releases */}
