@@ -4,6 +4,10 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { CheckCircle2, Hammer, Loader2, XCircle } from 'lucide-react';
 import { getWorkflowRun } from '@/services/github';
 import {
+  installBuildSoundUnlock,
+  playBuildResultSound,
+} from '@/lib/buildSound';
+import {
   clearTrackedBuildRun,
   getTrackedBuildRun,
   isBuildActive,
@@ -55,6 +59,7 @@ export default function BuildRunFab() {
   const posRef = useRef<Pos | null>(pos);
   const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number; moved: boolean } | null>(null);
   const buttonRef = useRef<HTMLButtonElement | null>(null);
+  const playedSoundRef = useRef('');
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -64,6 +69,9 @@ export default function BuildRunFab() {
 
   useEffect(() => onTrackedBuildRunChange(() => setTracked(getTrackedBuildRun())), []);
 
+  // 首次触摸/点击时解锁提示音，避免构建结束播放时被浏览器的静音策略拦住
+  useEffect(() => installBuildSoundUnlock(), []);
+
   const active = tracked ? isBuildActive(tracked.status, tracked.conclusion) : false;
 
   /** 只在构建进行中时轮询；完成后不再查询，按钮原地等用户点 */
@@ -72,6 +80,15 @@ export default function BuildRunFab() {
     if (!current || !isBuildActive(current.status, current.conclusion)) return;
     try {
       const run = await getWorkflowRun(current.owner, current.repo, current.runId);
+      const wasActive = isBuildActive(current.status, current.conclusion);
+      const nowActive = isBuildActive(run.status, run.conclusion);
+      if (wasActive && !nowActive) {
+        const soundKey = `${current.runId}:${run.status}:${run.conclusion}`;
+        if (playedSoundRef.current !== soundKey) {
+          playedSoundRef.current = soundKey;
+          playBuildResultSound(run.conclusion === 'success' ? 'success' : 'failure');
+        }
+      }
       trackBuildRun({
         owner: current.owner,
         repo: current.repo,
