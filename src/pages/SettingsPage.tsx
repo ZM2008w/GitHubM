@@ -67,10 +67,14 @@ import { VISIT_WINDOW_MINUTES } from '../../shared/visitStatsClock';
 import { getSecureItem } from '@/lib/secureStorage';
 import {
   clearTranslateCache,
+  getBaiduAppId,
+  getBaiduSecret,
   getNiutransKey,
   getTranslateCacheLimit,
   getTranslateCacheSize,
   getTranslateEngine,
+  setBaiduAppId,
+  setBaiduSecret,
   setNiutransKey,
   setTranslateCacheLimit,
   setTranslateEngine,
@@ -325,6 +329,12 @@ export default function SettingsPage() {
   const [backupEngine, setBackupEngineState] = useState<TranslateEngineId>(() => getTranslateEngine('backup'));
   const [niutransKeyDraft, setNiutransKeyDraft] = useState(() => getNiutransKey());
   const [niutransTesting, setNiutransTesting] = useState(false);
+  const [baiduAppidDraft, setBaiduAppidDraft] = useState(() => getBaiduAppId());
+  const [baiduSecretDraft, setBaiduSecretDraft] = useState(() => getBaiduSecret());
+  const [baiduTesting, setBaiduTesting] = useState(false);
+  const [showNiutransKey, setShowNiutransKey] = useState(false);
+  const [showBaiduAppid, setShowBaiduAppid] = useState(false);
+  const [showBaiduSecret, setShowBaiduSecret] = useState(false);
   const [cacheLimitDraft, setCacheLimitDraft] = useState(() => String(getTranslateCacheLimit()));
   const [cacheSize, setCacheSizeState] = useState(() => getTranslateCacheSize());
   const [proxySheet, setProxySheet] = useState<DownloadProxyTestResult | null>(null);
@@ -711,6 +721,34 @@ export default function SettingsPage() {
       toast.error(err instanceof Error ? err.message : '小牛翻译测试失败');
     } finally {
       setNiutransTesting(false);
+    }
+  };
+
+  const handleSaveBaidu = () => {
+    setBaiduAppId(baiduAppidDraft);
+    setBaiduSecret(baiduSecretDraft);
+    setBaiduAppidDraft(getBaiduAppId());
+    setBaiduSecretDraft(getBaiduSecret());
+    toast.success(baiduAppidDraft.trim() && baiduSecretDraft.trim()
+      ? '百度翻译 APPID 和密钥已保存'
+      : '百度翻译配置已保存（APPID 和密钥要填齐才能用）');
+  };
+
+  const handleTestBaidu = async () => {
+    setBaiduAppId(baiduAppidDraft);
+    setBaiduSecret(baiduSecretDraft);
+    if (!getBaiduAppId() || !getBaiduSecret()) {
+      toast.error('先填齐百度翻译的 APPID 和密钥');
+      return;
+    }
+    setBaiduTesting(true);
+    try {
+      const text = await testTranslateEngine('baidu');
+      toast.success(`百度翻译能用：${text}`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '百度翻译测试失败');
+    } finally {
+      setBaiduTesting(false);
     }
   };
 
@@ -1228,7 +1266,7 @@ export default function SettingsPage() {
         <div className="space-y-2">
           <p className="text-sm font-medium text-foreground">默认引擎</p>
           <div className="flex flex-wrap gap-2">
-            {(['niutrans', 'microsoft'] as const).map((engine) => (
+            {(['niutrans', 'microsoft', 'baidu'] as const).map((engine) => (
               <Button
                 key={engine}
                 size="sm"
@@ -1248,7 +1286,7 @@ export default function SettingsPage() {
         <div className="space-y-2">
           <p className="text-sm font-medium text-foreground">备用引擎</p>
           <div className="flex flex-wrap gap-2">
-            {(['microsoft', 'niutrans', 'off'] as const).map((engine) => (
+            {(['microsoft', 'niutrans', 'baidu', 'off'] as const).map((engine) => (
               <Button
                 key={engine}
                 size="sm"
@@ -1284,13 +1322,25 @@ export default function SettingsPage() {
 
         <div className="space-y-2">
           <Label className="text-xs font-medium text-muted-foreground">小牛翻译 API Key</Label>
-          <Input
-            value={niutransKeyDraft}
-            onChange={(event) => setNiutransKeyDraft(event.target.value)}
-            placeholder="在小牛控制台复制 API-KEY 填这里"
-            className="bg-secondary border-border text-foreground font-mono text-sm"
-            spellCheck={false}
-          />
+          <div className="relative">
+            <Input
+              type={showNiutransKey ? 'text' : 'password'}
+              value={niutransKeyDraft}
+              onChange={(event) => setNiutransKeyDraft(event.target.value)}
+              placeholder="在小牛控制台复制 API-KEY 填这里"
+              className="bg-secondary border-border text-foreground pr-10 font-mono text-sm"
+              spellCheck={false}
+              autoComplete="off"
+            />
+            <button
+              type="button"
+              aria-label={showNiutransKey ? '隐藏小牛翻译 API Key' : '显示小牛翻译 API Key'}
+              onClick={() => setShowNiutransKey((prev) => !prev)}
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+            >
+              {showNiutransKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+            </button>
+          </div>
           <p className="text-[11px] text-muted-foreground leading-relaxed">
             只存在本机，不上传。免费接口单次 2000 字符、每秒 5 次；没填 Key 时默认引擎会自动跳过小牛。
           </p>
@@ -1316,9 +1366,74 @@ export default function SettingsPage() {
         </div>
 
         <div className="space-y-2">
+          <Label className="text-xs font-medium text-muted-foreground">百度翻译 APPID</Label>
+          <div className="relative">
+            <Input
+              type={showBaiduAppid ? 'text' : 'password'}
+              value={baiduAppidDraft}
+              onChange={(event) => setBaiduAppidDraft(event.target.value)}
+              placeholder="在百度翻译开放平台复制 APPID 填这里"
+              className="bg-secondary border-border text-foreground pr-10 font-mono text-sm"
+              spellCheck={false}
+              autoComplete="off"
+            />
+            <button
+              type="button"
+              aria-label={showBaiduAppid ? '隐藏百度翻译 APPID' : '显示百度翻译 APPID'}
+              onClick={() => setShowBaiduAppid((prev) => !prev)}
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+            >
+              {showBaiduAppid ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+            </button>
+          </div>
+          <Label className="text-xs font-medium text-muted-foreground">百度翻译密钥</Label>
+          <div className="relative">
+            <Input
+              type={showBaiduSecret ? 'text' : 'password'}
+              value={baiduSecretDraft}
+              onChange={(event) => setBaiduSecretDraft(event.target.value)}
+              placeholder="在百度翻译开放平台复制密钥填这里"
+              className="bg-secondary border-border text-foreground pr-10 font-mono text-sm"
+              spellCheck={false}
+              autoComplete="off"
+            />
+            <button
+              type="button"
+              aria-label={showBaiduSecret ? '隐藏百度翻译密钥' : '显示百度翻译密钥'}
+              onClick={() => setShowBaiduSecret((prev) => !prev)}
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+            >
+              {showBaiduSecret ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+            </button>
+          </div>
+          <p className="text-[11px] text-muted-foreground leading-relaxed">
+            只存在本机，不上传。APPID 和密钥要填齐才生效；没填齐时自动跳过百度。标准版免费接口每秒约 1 次，会按批合并请求。
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              className="bg-primary text-primary-foreground hover:bg-primary/90"
+              onClick={handleSaveBaidu}
+            >
+              保存百度配置
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              className="border-border hover:bg-secondary"
+              onClick={() => void handleTestBaidu()}
+              disabled={baiduTesting}
+            >
+              <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${baiduTesting ? 'animate-spin' : ''}`} />
+              {baiduTesting ? '测试中…' : '测试'}
+            </Button>
+          </div>
+        </div>
+
+        <div className="space-y-2">
           <p className="text-sm font-medium text-foreground">翻译缓存</p>
           <p className="text-xs text-muted-foreground leading-relaxed">
-            翻过的句子存在本机，两个引擎共用同一份，重复内容不再消耗额度。现在有 {cacheSize} 条。
+            翻过的句子存在本机，各引擎共用同一份，重复内容不再消耗额度。现在有 {cacheSize} 条。
           </p>
           <div className="flex items-center gap-2">
             <Input
@@ -1351,7 +1466,7 @@ export default function SettingsPage() {
         <div className="rounded-lg border border-border/60 bg-secondary/40 p-3 text-xs text-muted-foreground space-y-1.5 leading-relaxed">
           <p className="flex items-start gap-1.5">
             <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-            微软引擎不用填 Key，但官方随时可能停用；小牛需要自己申请 Key，免费额度够个人用。
+            微软引擎不用填 Key，但官方随时可能停用；小牛需要自己申请 Key；百度需要自己申请 APPID 和密钥。
           </p>
         </div>
       </SectionGroup>

@@ -6,6 +6,9 @@
  *            参数 from / to / apikey / src_text；响应取 tgt_text；带 CORS 头，可直接 fetch
  *   微软翻译  POST https://edge.microsoft.com/translate/translatetext
  *            免 Key；body: ["文本1","文本2"] → [{"translations":[{"text":"译文"}]}, ...]
+ *   百度翻译  POST https://fanyi-api.baidu.com/api/trans/vip/translate
+ *            需要 APPID + 密钥；form: q/from/to/appid/salt/sign，sign=md5(appid+q+salt+密钥)
+ *            Android App 的 WebView 可直接请求；纯网页版受百度跨域限制，需要代理
  *
  * 默认引擎与备用引擎在设置页选择；前一个引擎翻不出来的句子自动交给下一个。
  * 术语表：Fork 系列在译成中文前先换成固定说法，避免出现“分叉/叉子/派生”。
@@ -14,11 +17,12 @@
 export type TranslateLang = 'auto' | 'zh' | 'en' | 'jp' | 'kor' | 'fra' | 'de' | 'spa' | 'ru';
 
 /** 可选的翻译引擎；off 表示这一档不用 */
-export type TranslateEngineId = 'niutrans' | 'microsoft' | 'off';
+export type TranslateEngineId = 'niutrans' | 'microsoft' | 'baidu' | 'off';
 
 export const TRANSLATE_ENGINE_LABELS: Record<TranslateEngineId, string> = {
   niutrans: '小牛翻译',
   microsoft: '微软翻译',
+  baidu: '百度翻译',
   off: '不用',
 };
 
@@ -46,20 +50,35 @@ const NIUTRANS_LANG: Record<string, string> = {
   ru: 'ru',
 };
 
+/** 语言代码映射：前端代码 → 百度代码（auto 直接传 auto） */
+const BAIDU_LANG: Record<string, string> = {
+  zh: 'zh',
+  en: 'en',
+  jp: 'jp',
+  kor: 'kor',
+  fra: 'fra',
+  de: 'de',
+  spa: 'spa',
+  ru: 'ru',
+};
+
 const ENGINE_PRIMARY_KEY = 'githubm_translate_engine_primary';
 const ENGINE_BACKUP_KEY = 'githubm_translate_engine_backup';
 const NIUTRANS_KEY = 'githubm_translate_niutrans_apikey';
+const BAIDU_APPID_KEY = 'githubm_translate_baidu_appid';
+const BAIDU_SECRET_KEY = 'githubm_translate_baidu_secret';
 /** 翻译范围：full=整页翻完，viewport=只翻滚动到的地方 */
 const SCOPE_KEY = 'githubm_translate_scope';
 
 const NIUTRANS_ENDPOINT = 'https://free.niutrans.com/NiuTransServer/translation';
 const MICROSOFT_ENDPOINT = 'https://edge.microsoft.com/translate/translatetext';
+const BAIDU_ENDPOINT = 'https://fanyi-api.baidu.com/api/trans/vip/translate';
 
 /** 默认：默认引擎走小牛，备用走微软；没填小牛 Key 时自动跳过小牛 */
 export function getTranslateEngine(which: 'primary' | 'backup'): TranslateEngineId {
   try {
     const raw = localStorage.getItem(which === 'primary' ? ENGINE_PRIMARY_KEY : ENGINE_BACKUP_KEY);
-    if (raw === 'niutrans' || raw === 'microsoft' || raw === 'off') return raw;
+    if (raw === 'niutrans' || raw === 'microsoft' || raw === 'baidu' || raw === 'off') return raw;
   } catch {
     /* ignore */
   }
@@ -95,6 +114,47 @@ export function setNiutransKey(key: string): void {
 /** 小牛是否可用（填了 Key 才算） */
 export function isNiutransReady(): boolean {
   return getNiutransKey().length > 0;
+}
+
+export function getBaiduAppId(): string {
+  try {
+    return (localStorage.getItem(BAIDU_APPID_KEY) ?? '').trim();
+  } catch {
+    return '';
+  }
+}
+
+export function setBaiduAppId(appid: string): void {
+  try {
+    const clean = appid.trim();
+    if (!clean) localStorage.removeItem(BAIDU_APPID_KEY);
+    else localStorage.setItem(BAIDU_APPID_KEY, clean);
+  } catch {
+    /* ignore */
+  }
+}
+
+export function getBaiduSecret(): string {
+  try {
+    return (localStorage.getItem(BAIDU_SECRET_KEY) ?? '').trim();
+  } catch {
+    return '';
+  }
+}
+
+export function setBaiduSecret(secret: string): void {
+  try {
+    const clean = secret.trim();
+    if (!clean) localStorage.removeItem(BAIDU_SECRET_KEY);
+    else localStorage.setItem(BAIDU_SECRET_KEY, clean);
+  } catch {
+    /* ignore */
+  }
+}
+
+/** 百度是否可用（APPID 和密钥都填了才算） */
+export function isBaiduReady(): boolean {
+  return getBaiduAppId().length > 0 && getBaiduSecret().length > 0;
 }
 
 /** 翻译范围类型 */
@@ -338,14 +398,158 @@ async function requestNiutransOne(text: string, src: string | null, dst: string)
   return text2;
 }
 
+/* ───────────── 百度翻译（MD5 签名） ───────────── */
+
+/** 纯 JS MD5（UTF-8 输入 → 小写十六进制）；百度签名需要，Web Crypto 不支持 MD5 */
+function md5Hex(input: string): string {
+  const bytes = new TextEncoder().encode(input);
+  const paddedLength = (((bytes.length + 8) >> 6) + 1) << 6;
+  const buffer = new Uint8Array(paddedLength);
+  buffer.set(bytes);
+  buffer[bytes.length] = 0x80;
+  const view = new DataView(buffer.buffer);
+  const bitLength = bytes.length * 8;
+  view.setUint32(paddedLength - 8, bitLength >>> 0, true);
+  view.setUint32(paddedLength - 4, Math.floor(bitLength / 0x100000000), true);
+
+  const shifts = [
+    7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+    5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+    4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+    6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+  ];
+  const constants = Array.from({ length: 64 }, (_, i) =>
+    Math.floor(Math.abs(Math.sin(i + 1)) * 0x100000000) | 0,
+  );
+  let a0 = 0x67452301;
+  let b0 = 0xefcdab89 | 0;
+  let c0 = 0x98badcfe | 0;
+  let d0 = 0x10325476;
+
+  for (let offset = 0; offset < paddedLength; offset += 64) {
+    const words = new Array<number>(16);
+    for (let i = 0; i < 16; i++) words[i] = view.getUint32(offset + i * 4, true);
+    let a = a0;
+    let b = b0;
+    let c = c0;
+    let d = d0;
+    for (let i = 0; i < 64; i++) {
+      let f = 0;
+      let g = 0;
+      if (i < 16) {
+        f = (b & c) | (~b & d);
+        g = i;
+      } else if (i < 32) {
+        f = (d & b) | (~d & c);
+        g = (5 * i + 1) % 16;
+      } else if (i < 48) {
+        f = b ^ c ^ d;
+        g = (3 * i + 5) % 16;
+      } else {
+        f = c ^ (b | ~d);
+        g = (7 * i) % 16;
+      }
+      const sum = (a + f + constants[i] + words[g]) | 0;
+      const rotate = shifts[i];
+      const rotated = (sum << rotate) | (sum >>> (32 - rotate));
+      a = d;
+      d = c;
+      c = b;
+      b = (b + rotated) | 0;
+    }
+    a0 = (a0 + a) | 0;
+    b0 = (b0 + b) | 0;
+    c0 = (c0 + c) | 0;
+    d0 = (d0 + d) | 0;
+  }
+
+  return [a0, b0, c0, d0]
+    .map((word) => {
+      let hex = '';
+      for (let i = 0; i < 4; i++) {
+        hex += ((word >>> (i * 8)) & 0xff).toString(16).padStart(2, '0');
+      }
+      return hex;
+    })
+    .join('');
+}
+
+/** 百度标准版免费接口 QPS 限制较严：请求起点之间至少间隔 1 秒 */
+const BAIDU_MIN_INTERVAL_MS = 1000;
+let baiduNextSlot = 0;
+
+function waitBaiduSlot(): Promise<void> {
+  const now = Date.now();
+  const slot = Math.max(now, baiduNextSlot);
+  baiduNextSlot = slot + BAIDU_MIN_INTERVAL_MS;
+  if (slot <= now) return Promise.resolve();
+  return new Promise((resolve) => setTimeout(resolve, slot - now));
+}
+
+interface BaiduResponse {
+  error_code?: string | number;
+  error_msg?: string;
+  trans_result?: Array<{ src?: string; dst?: string }>;
+}
+
+/** 百度单批请求：多行用 \n 拼成一个 q，响应 trans_result 按行返回 */
+async function requestBaiduBatch(items: string[], src: string, dst: string): Promise<string[]> {
+  const appid = getBaiduAppId();
+  const secret = getBaiduSecret();
+  if (!appid || !secret) throw new Error('还没填百度翻译的 APPID 或密钥');
+
+  const q = items.join('\n');
+  const salt = String(Date.now());
+  const sign = md5Hex(appid + q + salt + secret);
+  const params = new URLSearchParams();
+  params.set('q', q);
+  params.set('from', src);
+  params.set('to', dst);
+  params.set('appid', appid);
+  params.set('salt', salt);
+  params.set('sign', sign);
+
+  await waitBaiduSlot();
+  const resp = await fetchWithTimeout(BAIDU_ENDPOINT, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=utf-8' },
+    body: params.toString(),
+  });
+  if (!resp.ok) {
+    throw new Error(`百度翻译返回 HTTP ${resp.status}`);
+  }
+  const data = (await resp.json()) as BaiduResponse;
+  const errorCode = data?.error_code === undefined ? '' : String(data.error_code);
+  if (errorCode && errorCode !== '52000') {
+    throw new Error(`百度翻译：${data.error_msg || errorCode}`);
+  }
+  const rows = data?.trans_result;
+  if (!Array.isArray(rows)) {
+    throw new Error('百度翻译没返回译文');
+  }
+  if (items.length === 1) {
+    const text = rows.map((row) => (typeof row?.dst === 'string' ? row.dst : '')).join('\n');
+    if (!text) throw new Error('百度翻译没返回译文');
+    return [text];
+  }
+  if (rows.length !== items.length) {
+    throw new Error('百度翻译返回条数对不上');
+  }
+  return rows.map((row) => (typeof row?.dst === 'string' ? row.dst : ''));
+}
+
 /** 按下标分组，控制每批条数与字符数 */
-function chunkIndices(texts: string[]): number[][] {
+function chunkIndices(
+  texts: string[],
+  maxLines = MAX_LINES_PER_BATCH,
+  maxChars = MAX_CHARS_PER_BATCH,
+): number[][] {
   const chunks: number[][] = [];
   let current: number[] = [];
   let chars = 0;
   texts.forEach((text, i) => {
     const len = text.length;
-    if (current.length > 0 && (current.length >= MAX_LINES_PER_BATCH || chars + len > MAX_CHARS_PER_BATCH)) {
+    if (current.length > 0 && (current.length >= maxLines || chars + len > maxChars)) {
       chunks.push(current);
       current = [];
       chars = 0;
@@ -414,12 +618,42 @@ async function runNiutrans(lines: string[], src: string | null, dst: string): Pr
   return out;
 }
 
+/** 百度：按行打包成批，顺序请求（免费版 QPS 1）；整批失败再逐条补一次 */
+async function runBaidu(lines: string[], src: string, dst: string): Promise<Array<string | null>> {
+  const out: Array<string | null> = lines.map(() => null);
+  const chunks = chunkIndices(lines, 30, 1500);
+  let lastError: Error | null = null;
+
+  for (const chunk of chunks) {
+    try {
+      const result = await requestBaiduBatch(chunk.map((i) => lines[i]), src, dst);
+      chunk.forEach((idx, k) => {
+        if (result[k]) out[idx] = result[k];
+      });
+    } catch (err) {
+      lastError = err instanceof Error ? err : new Error('百度翻译失败');
+      for (const idx of chunk) {
+        try {
+          const [raw] = await requestBaiduBatch([lines[idx]], src, dst);
+          if (raw) out[idx] = raw;
+        } catch (singleErr) {
+          lastError = singleErr instanceof Error ? singleErr : lastError;
+        }
+      }
+    }
+  }
+
+  if (out.every((item) => !item) && lastError) throw lastError;
+  return out;
+}
+
 /** 按设置排出实际尝试顺序：默认引擎 → 备用引擎；小牛没 Key 就跳过 */
 function resolveEngineOrder(): TranslateEngineId[] {
   const order: TranslateEngineId[] = [];
   for (const engine of [getTranslateEngine('primary'), getTranslateEngine('backup')]) {
     if (engine === 'off' || order.includes(engine)) continue;
     if (engine === 'niutrans' && !isNiutransReady()) continue;
+    if (engine === 'baidu' && !isBaiduReady()) continue;
     order.push(engine);
   }
   if (order.length === 0) order.push('microsoft');
@@ -430,6 +664,11 @@ function resolveEngineOrder(): TranslateEngineId[] {
 export async function testTranslateEngine(engine: TranslateEngineId): Promise<string> {
   if (engine === 'niutrans') {
     return requestNiutransOne('Hello, world', 'en', 'zh');
+  }
+  if (engine === 'baidu') {
+    const [text] = await requestBaiduBatch(['Hello, world'], 'en', 'zh');
+    if (!text) throw new Error('百度翻译没返回译文');
+    return text;
   }
   const [text] = await requestMicrosoftBatch(['Hello, world'], 'en', 'zh-Hans');
   if (!text) throw new Error('微软翻译没返回译文');
@@ -479,15 +718,24 @@ export async function translateText(
     if (missing.length === 0) break;
 
     const isNiutrans = engine === 'niutrans';
-    const srcForEngine = from === 'auto'
-      ? (isNiutrans ? 'auto' : (detectSource(lines[0]) === 'zh-Hans' ? 'auto' : 'en'))
-      : (isNiutrans ? NIUTRANS_LANG[from] ?? from : LANG_MAP[from] ?? from);
-    const dstForEngine = isNiutrans ? (NIUTRANS_LANG[to] ?? to) : (LANG_MAP[to] ?? to);
+    const isBaidu = engine === 'baidu';
+    const srcForEngine = isBaidu
+      ? (from === 'auto' ? 'auto' : BAIDU_LANG[from] ?? from)
+      : from === 'auto'
+        ? (isNiutrans ? 'auto' : (detectSource(lines[0]) === 'zh-Hans' ? 'auto' : 'en'))
+        : (isNiutrans ? NIUTRANS_LANG[from] ?? from : LANG_MAP[from] ?? from);
+    const dstForEngine = isBaidu
+      ? (BAIDU_LANG[to] ?? to)
+      : isNiutrans
+        ? (NIUTRANS_LANG[to] ?? to)
+        : (LANG_MAP[to] ?? to);
 
     try {
       const output = isNiutrans
         ? await runNiutrans(missing.map((i) => payload[i]), srcForEngine, dstForEngine)
-        : await runMicrosoft(missing.map((i) => payload[i]), srcForEngine, dstForEngine);
+        : isBaidu
+          ? await runBaidu(missing.map((i) => payload[i]), srcForEngine, dstForEngine)
+          : await runMicrosoft(missing.map((i) => payload[i]), srcForEngine, dstForEngine);
 
       output.forEach((text, k) => {
         if (!text) return;
