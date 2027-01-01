@@ -2,11 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { CheckCircle2, Hammer, Loader2, XCircle } from 'lucide-react';
-import { getWorkflowRun } from '@/services/github';
+import { getToken, getWorkflowRun } from '@/services/github';
 import {
-  installBuildSoundUnlock,
-  playBuildResultSound,
-} from '@/lib/buildSound';
+  notifyNativeBuildResult,
+  startNativeBuildWatch,
+  stopNativeBuildWatch,
+} from '@/lib/buildNotify';
 import {
   clearTrackedBuildRun,
   getTrackedBuildRun,
@@ -59,7 +60,6 @@ export default function BuildRunFab() {
   const posRef = useRef<Pos | null>(pos);
   const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number; moved: boolean } | null>(null);
   const buttonRef = useRef<HTMLButtonElement | null>(null);
-  const playedSoundRef = useRef('');
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -68,9 +68,6 @@ export default function BuildRunFab() {
   }, [pos]);
 
   useEffect(() => onTrackedBuildRunChange(() => setTracked(getTrackedBuildRun())), []);
-
-  // 首次触摸/点击时解锁提示音，避免构建结束播放时被浏览器的静音策略拦住
-  useEffect(() => installBuildSoundUnlock(), []);
 
   const active = tracked ? isBuildActive(tracked.status, tracked.conclusion) : false;
 
@@ -83,11 +80,8 @@ export default function BuildRunFab() {
       const wasActive = isBuildActive(current.status, current.conclusion);
       const nowActive = isBuildActive(run.status, run.conclusion);
       if (wasActive && !nowActive) {
-        const soundKey = `${current.runId}:${run.status}:${run.conclusion}`;
-        if (playedSoundRef.current !== soundKey) {
-          playedSoundRef.current = soundKey;
-          playBuildResultSound(run.conclusion === 'success' ? 'success' : 'failure');
-        }
+        // 统一走安卓系统通知和系统提示音；原生端按 runId + conclusion 去重
+        notifyNativeBuildResult(current.owner, current.repo, current.runId, run.conclusion);
       }
       trackBuildRun({
         owner: current.owner,
@@ -101,12 +95,39 @@ export default function BuildRunFab() {
     }
   }, []);
 
+  // 构建进行中时同步给安卓原生后台监听；完成/清掉后停止监听
+  useEffect(() => {
+    if (!tracked || !active) {
+      stopNativeBuildWatch();
+      return;
+    }
+    startNativeBuildWatch(tracked.owner, tracked.repo, tracked.runId, getToken());
+  }, [tracked, active]);
+
   useEffect(() => {
     if (!tracked || !active) return;
     void refresh();
     const timer = window.setInterval(() => void refresh(), 5000);
     return () => window.clearInterval(timer);
   }, [tracked, active, refresh]);
+
+  // 切回前台时重新同步原生监听（后台服务可能被系统停掉），并立刻查一次状态
+  useEffect(() => {
+    const resync = () => {
+      if (document.visibilityState === 'hidden') return;
+      const current = getTrackedBuildRun();
+      if (current && isBuildActive(current.status, current.conclusion)) {
+        startNativeBuildWatch(current.owner, current.repo, current.runId, getToken());
+        void refresh();
+      }
+    };
+    document.addEventListener('visibilitychange', resync);
+    window.addEventListener('focus', resync);
+    return () => {
+      document.removeEventListener('visibilitychange', resync);
+      window.removeEventListener('focus', resync);
+    };
+  }, [refresh]);
 
   // 屏幕尺寸变化后把位置收回可视区
   useEffect(() => {

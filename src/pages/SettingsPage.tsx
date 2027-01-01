@@ -32,6 +32,7 @@ import {
   Plus,
   RotateCcw,
   Activity,
+  Bell,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -107,6 +108,11 @@ import {
   type DownloadProxyTestResult,
   type FastestDownloadProxy,
 } from '@/lib/githubDownload';
+import {
+  getBuildNotifySoundLabel,
+  pickBuildNotifySound,
+  resetBuildNotifySound,
+} from '@/lib/buildNotify';
 import {
   XAxis,
   YAxis,
@@ -324,6 +330,7 @@ export default function SettingsPage() {
   const [proxyTesting, setProxyTesting] = useState(false);
   const [proxyTestResults, setProxyTestResults] = useState<DownloadProxyTestResult[]>([]);
   const [selectedProxy, setSelectedProxy] = useState<FastestDownloadProxy | null>(() => getCachedFastestDownloadProxy());
+  const [buildNotifySound, setBuildNotifySound] = useState(() => getBuildNotifySoundLabel());
   const [primaryEngine, setPrimaryEngineState] = useState<TranslateEngineId>(() => getTranslateEngine('primary'));
   const [translateScope, setTranslateScopeState] = useState<TranslateScope>(() => getTranslateScope());
   const [backupEngine, setBackupEngineState] = useState<TranslateEngineId>(() => getTranslateEngine('backup'));
@@ -447,6 +454,20 @@ export default function SettingsPage() {
   // ── 版本更新检查 ────────────────────────────────────────────────────────────
   const isAndroid = typeof window !== 'undefined' &&
     !!(window as unknown as { AndroidBridge?: unknown }).AndroidBridge;
+
+  useEffect(() => {
+    const sync = () => setBuildNotifySound(getBuildNotifySoundLabel());
+    const onChanged = (event: Event) => {
+      const detail = (event as CustomEvent<string>).detail;
+      setBuildNotifySound(detail || getBuildNotifySoundLabel());
+    };
+    window.addEventListener('buildNotifySoundChanged', onChanged);
+    window.addEventListener('focus', sync);
+    return () => {
+      window.removeEventListener('buildNotifySoundChanged', onChanged);
+      window.removeEventListener('focus', sync);
+    };
+  }, []);
 
   const [updateInfo, setUpdateInfo] = useState<{
     version: string;
@@ -1251,6 +1272,62 @@ export default function SettingsPage() {
           <p className="flex items-start gap-1.5">
             <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
             文件下载与 Release 附件使用此配置；根目录 ZIP（codeload）、GitHub API 目录打包与 Actions Artifacts 仍走直连。
+          </p>
+        </div>
+      </SectionGroup>
+
+      {/* ── 分组：构建通知 ──────────────────────────────────────────────── */}
+      <SectionGroup
+        id="buildNotify"
+        title="构建通知"
+        icon={<Bell className="w-4 h-4" />}
+        collapsed={collapsed['buildNotify'] ?? true}
+        onToggle={toggleSection}
+      >
+        <div className="rounded-lg border border-border/60 bg-secondary/30 p-3 space-y-2">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-sm font-medium text-foreground">构建结束系统提示音</p>
+              <p className="text-xs text-muted-foreground mt-1 leading-relaxed">
+                构建完成和构建失败共用同一个提示音。不选择时使用系统默认通知音。
+              </p>
+            </div>
+          </div>
+          <div className="rounded-md border border-border/60 bg-background/50 px-3 py-2">
+            <p className="text-[11px] text-muted-foreground">当前提示音</p>
+            <p className="text-sm font-medium text-foreground mt-0.5 break-all">{buildNotifySound}</p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              className="bg-primary text-primary-foreground hover:bg-primary/90"
+              onClick={() => pickBuildNotifySound()}
+              disabled={!isAndroid}
+            >
+              选择系统提示音
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              className="border-border hover:bg-secondary"
+              onClick={() => resetBuildNotifySound()}
+              disabled={!isAndroid}
+            >
+              恢复系统默认
+            </Button>
+          </div>
+          {!isAndroid && (
+            <p className="text-[11px] text-muted-foreground">仅安卓 App 内可以选择系统提示音。</p>
+          )}
+          <p className="text-[11px] text-muted-foreground leading-relaxed">
+            构建进行中会由 App 后台监听；切到后台或锁屏时只要 App 还在运行，构建结束会发系统通知并响这个声音。
+            不会显示常驻通知；把 App 关掉或被系统清理后不再提醒。
+          </p>
+        </div>
+        <div className="rounded-lg border border-border/60 bg-secondary/40 p-3 text-xs text-muted-foreground leading-relaxed">
+          <p className="flex items-start gap-1.5">
+            <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+            提示音走系统通知渠道，也可以在系统设置 → 应用 → GitHubM → 通知里查看或修改。
           </p>
         </div>
       </SectionGroup>
