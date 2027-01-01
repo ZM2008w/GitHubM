@@ -2,12 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { CheckCircle2, Hammer, Loader2, XCircle } from 'lucide-react';
-import { getToken, getWorkflowRun } from '@/services/github';
-import {
-  notifyNativeBuildResult,
-  startNativeBuildWatch,
-  stopNativeBuildWatch,
-} from '@/lib/buildNotify';
+import { getWorkflowRun } from '@/services/github';
 import {
   clearTrackedBuildRun,
   getTrackedBuildRun,
@@ -77,12 +72,6 @@ export default function BuildRunFab() {
     if (!current || !isBuildActive(current.status, current.conclusion)) return;
     try {
       const run = await getWorkflowRun(current.owner, current.repo, current.runId);
-      const wasActive = isBuildActive(current.status, current.conclusion);
-      const nowActive = isBuildActive(run.status, run.conclusion);
-      if (wasActive && !nowActive) {
-        // 统一走安卓系统通知和系统提示音；原生端按 runId + conclusion 去重
-        notifyNativeBuildResult(current.owner, current.repo, current.runId, run.conclusion);
-      }
       trackBuildRun({
         owner: current.owner,
         repo: current.repo,
@@ -95,15 +84,6 @@ export default function BuildRunFab() {
     }
   }, []);
 
-  // 构建进行中时同步给安卓原生后台监听；完成/清掉后停止监听
-  useEffect(() => {
-    if (!tracked || !active) {
-      stopNativeBuildWatch();
-      return;
-    }
-    startNativeBuildWatch(tracked.owner, tracked.repo, tracked.runId, getToken());
-  }, [tracked, active]);
-
   useEffect(() => {
     if (!tracked || !active) return;
     void refresh();
@@ -111,13 +91,12 @@ export default function BuildRunFab() {
     return () => window.clearInterval(timer);
   }, [tracked, active, refresh]);
 
-  // 切回前台时重新同步原生监听（后台服务可能被系统停掉），并立刻查一次状态
+  // 切回前台时立刻查一次状态
   useEffect(() => {
     const resync = () => {
       if (document.visibilityState === 'hidden') return;
       const current = getTrackedBuildRun();
       if (current && isBuildActive(current.status, current.conclusion)) {
-        startNativeBuildWatch(current.owner, current.repo, current.runId, getToken());
         void refresh();
       }
     };

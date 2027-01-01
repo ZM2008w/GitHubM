@@ -9,7 +9,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.media.AudioAttributes
-import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -18,7 +17,6 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
-import android.provider.Settings
 import android.util.Base64
 import android.view.Gravity
 import android.view.View
@@ -215,48 +213,6 @@ class MainActivity : AppCompatActivity() {
         if (granted) {
             Toast.makeText(this, "通知权限已授予", Toast.LENGTH_SHORT).show()
         }
-    }
-
-    // ── 构建结果提示音：系统铃声选择器 ───────────────────────────
-    @Suppress("DEPRECATION")
-    private val buildSoundPickerLauncher = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == RESULT_OK) {
-            val picked: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                result.data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI, Uri::class.java)
-            } else {
-                result.data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
-            }
-            val defaultUri = Settings.System.DEFAULT_NOTIFICATION_URI
-            if (picked == null || picked.toString() == defaultUri.toString()) {
-                BuildNotification.resetSound(this)
-            } else {
-                val label = runCatching {
-                    RingtoneManager.getRingtone(this, picked)?.getTitle(this)
-                }.getOrNull()?.takeIf { it.isNotBlank() } ?: "自定义通知音"
-                BuildNotification.setSound(this, picked, label)
-            }
-            emitBuildSoundChanged()
-        }
-    }
-
-    private fun emitBuildSoundChanged() {
-        if (!::webView.isInitialized) return
-        val label = JSONObject.quote(BuildNotification.getSoundLabel(this))
-        webView.evaluateJavascript(
-            "window.dispatchEvent(new CustomEvent('buildNotifySoundChanged', { detail: $label }));",
-            null,
-        )
-    }
-
-    private fun requestBuildNotificationPermissionIfNeeded() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
-        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
-        val prefs = getSharedPreferences("gm_prefs", MODE_PRIVATE)
-        if (prefs.getBoolean("build_notify_perm_asked", false)) return
-        prefs.edit().putBoolean("build_notify_perm_asked", true).apply()
-        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
     private fun fetchJobLogsText(owner: String, repo: String, jobId: Long, token: String): String {
@@ -571,35 +527,6 @@ class MainActivity : AppCompatActivity() {
         }
 
         /**
-         * 构建进行中：启动普通后台服务轮询 Actions 状态。
-         * 不挂常驻通知；构建完成/失败时发一条系统通知并响提示音。
-         */
-        @JavascriptInterface
-        fun startBuildWatch(owner: String, repo: String, runId: String, token: String) {
-            val id = runId.toLongOrNull() ?: return
-            if (owner.isBlank() || repo.isBlank() || id <= 0L) return
-            runOnUiThread {
-                requestBuildNotificationPermissionIfNeeded()
-                val intent = Intent(this@MainActivity, BuildWatchService::class.java).apply {
-                    action = BuildWatchService.ACTION_START
-                    putExtra("owner", owner)
-                    putExtra("repo", repo)
-                    putExtra("runId", id.toString())
-                    putExtra("token", token)
-                }
-                runCatching { startService(intent) }
-            }
-        }
-
-        /** 构建结束或记录被清掉时停止后台监听。 */
-        @JavascriptInterface
-        fun stopBuildWatch() {
-            runOnUiThread {
-                runCatching { stopService(Intent(this@MainActivity, BuildWatchService::class.java)) }
-            }
-        }
-
-        /**
          * 原生拉取 Actions Job 日志：跟随 GitHub 的 302 重定向，跨域名时去掉 Token，
          * 避免 WebView 直接 fetch 跳转日志域名时报 “Failed to fetch”。
          */
@@ -623,52 +550,6 @@ class MainActivity : AppCompatActivity() {
                 }.toString()
             }
         }
-
-        /** 前台网页轮询发现构建结束时，也走同一个系统通知提醒（原生会去重）。 */
-        @JavascriptInterface
-        fun notifyBuildResult(owner: String, repo: String, runId: String, conclusion: String) {
-            val id = runId.toLongOrNull() ?: return
-            if (owner.isBlank() || repo.isBlank() || id <= 0L) return
-            BuildNotification.postResult(
-                this@MainActivity,
-                id,
-                owner,
-                repo,
-                conclusion.equals("success", ignoreCase = true),
-                conclusion.ifBlank { "unknown" },
-            )
-        }
-
-        /** 打开安卓系统铃声选择器，选一个系统通知音作为构建提示音。 */
-        @JavascriptInterface
-        fun pickBuildNotifySound() {
-            runOnUiThread {
-                val current = BuildNotification.getSoundUri(this@MainActivity)
-                val existing = if (current.isNotBlank()) Uri.parse(current) else Settings.System.DEFAULT_NOTIFICATION_URI
-                val intent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
-                    putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_NOTIFICATION)
-                    putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "选择构建通知提示音")
-                    putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
-                    putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
-                    putExtra(RingtoneManager.EXTRA_RINGTONE_DEFAULT_URI, Settings.System.DEFAULT_NOTIFICATION_URI)
-                    putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, existing)
-                }
-                runCatching { buildSoundPickerLauncher.launch(intent) }
-            }
-        }
-
-        /** 恢复系统默认通知音。 */
-        @JavascriptInterface
-        fun resetBuildNotifySound() {
-            runOnUiThread {
-                BuildNotification.resetSound(this@MainActivity)
-                emitBuildSoundChanged()
-            }
-        }
-
-        /** 当前构建提示音名称，未设置时返回“系统默认通知音”。 */
-        @JavascriptInterface
-        fun getBuildNotifySoundLabel(): String = BuildNotification.getSoundLabel(this@MainActivity)
 
         /**
          * 首页个人卡片调用：读取 GitHub 公开主页的成就徽章。
@@ -1547,7 +1428,6 @@ class MainActivity : AppCompatActivity() {
         }
         // 用户主动退出（返回键/从最近任务划掉）时清除热启动时间，下次仍是完整冷启动
         if (isFinishing) {
-            runCatching { stopService(Intent(this, BuildWatchService::class.java)) }
             getSharedPreferences("gm_prefs", MODE_PRIVATE)
                 .edit()
                 .remove(PREF_LAST_STOP_AT)
