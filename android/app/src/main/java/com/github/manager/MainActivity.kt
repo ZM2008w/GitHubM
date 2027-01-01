@@ -259,6 +259,44 @@ class MainActivity : AppCompatActivity() {
         notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
+    private fun fetchJobLogsText(owner: String, repo: String, jobId: Long, token: String): String {
+        var current = URL("https://api.github.com/repos/${Uri.encode(owner)}/${Uri.encode(repo)}/actions/jobs/$jobId/logs")
+        var auth = token
+        for (hop in 0 until 6) {
+            val conn = (current.openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                requestMethod = "GET"
+                connectTimeout = 15000
+                readTimeout = 20000
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+                setRequestProperty("User-Agent", "GitHubM-Android")
+                if (auth.isNotBlank()) setRequestProperty("Authorization", "Bearer $auth")
+            }
+            try {
+                val code = conn.responseCode
+                if (code in 300..399) {
+                    val location = conn.getHeaderField("Location") ?: throw IOException("日志重定向地址为空")
+                    val next = URL(current, location)
+                    // 跳到另一个域名（GitHub 日志存储）时不能带 Token，避免签名冲突
+                    if (!next.host.equals(current.host, ignoreCase = true)) auth = ""
+                    current = next
+                    continue
+                }
+                if (code !in 200..299) {
+                    val errBody = runCatching {
+                        conn.errorStream?.bufferedReader()?.use { it.readText() }
+                    }.getOrNull().orEmpty()
+                    throw IOException("获取日志失败: HTTP $code" + if (errBody.isNotBlank()) " ${errBody.take(120)}" else "")
+                }
+                return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            } finally {
+                conn.disconnect()
+            }
+        }
+        throw IOException("日志重定向次数过多")
+    }
+
     // ── JS 桥接口 ───────────────────────────────────────────────────
     private fun emitProfileAchievements(payload: String) {
         runOnUiThread {
@@ -558,6 +596,31 @@ class MainActivity : AppCompatActivity() {
         fun stopBuildWatch() {
             runOnUiThread {
                 runCatching { stopService(Intent(this@MainActivity, BuildWatchService::class.java)) }
+            }
+        }
+
+        /**
+         * 原生拉取 Actions Job 日志：跟随 GitHub 的 302 重定向，跨域名时去掉 Token，
+         * 避免 WebView 直接 fetch 跳转日志域名时报 “Failed to fetch”。
+         */
+        @JavascriptInterface
+        fun fetchJobLogs(owner: String, repo: String, jobId: String, token: String): String {
+            val id = jobId.toLongOrNull()
+                ?: return JSONObject().apply {
+                    put("ok", false)
+                    put("error", "无效的任务编号")
+                }.toString()
+            return try {
+                val text = fetchJobLogsText(owner, repo, id, token)
+                JSONObject().apply {
+                    put("ok", true)
+                    put("text", text)
+                }.toString()
+            } catch (e: Exception) {
+                JSONObject().apply {
+                    put("ok", false)
+                    put("error", e.message ?: "获取日志失败")
+                }.toString()
             }
         }
 

@@ -1458,6 +1458,26 @@ export async function getJobLogs(
   repo: string,
   jobId: number
 ): Promise<string> {
+  // 安卓 App：由原生跟随 GitHub 日志重定向并跨域名去掉 Token，避免 WebView fetch 报 Failed to fetch
+  const bridge = typeof window !== 'undefined'
+    ? (window as unknown as {
+        AndroidBridge?: {
+          fetchJobLogs?: (owner: string, repo: string, jobId: string, token: string) => string;
+        };
+      }).AndroidBridge
+    : undefined;
+  if (bridge?.fetchJobLogs) {
+    const raw = bridge.fetchJobLogs(owner, repo, String(jobId), getToken() ?? '');
+    let parsed: { ok?: boolean; text?: string; error?: string };
+    try {
+      parsed = JSON.parse(raw) as { ok?: boolean; text?: string; error?: string };
+    } catch {
+      throw new Error('日志返回格式异常');
+    }
+    if (parsed?.ok) return String(parsed.text ?? '');
+    throw new Error(parsed?.error || '获取日志失败');
+  }
+
   const url = `${BASE_URL}/repos/${owner}/${repo}/actions/jobs/${jobId}/logs`;
   const headers = buildHeaders() as Record<string, string>;
   // GitHub 会重定向到实际日志地址

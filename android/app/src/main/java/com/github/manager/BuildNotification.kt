@@ -51,10 +51,10 @@ object BuildNotification {
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build()
             val channel = NotificationChannel(channelId, CHANNEL_NAME, NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "构建完成或失败时提醒，使用系统通知提示音"
+                setDescription("构建完成或失败时提醒，使用系统通知提示音")
                 setSound(soundUri, attrs)
                 enableVibration(true)
-                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                setLockscreenVisibility(Notification.VISIBILITY_PUBLIC)
                 setShowBadge(true)
             }
             nm.createNotificationChannel(channel)

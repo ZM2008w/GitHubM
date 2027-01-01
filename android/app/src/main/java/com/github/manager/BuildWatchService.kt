@@ -40,7 +40,7 @@ class BuildWatchService : Service() {
     private var runId = 0L
     private var token = ""
 
-    private val pollRunnable = object : Runnable {
+    private val pollRunnable: Runnable = object : Runnable {
         override fun run() {
             if (!watching) return
             if (!busy.compareAndSet(false, true)) {
