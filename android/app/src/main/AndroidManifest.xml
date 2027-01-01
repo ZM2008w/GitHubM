@@ -95,10 +95,11 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
-        <!-- ── 构建状态后台监听（普通服务，不挂常驻通知） ─────────── -->
+        <!-- ── 构建状态后台监听（构建期间前台服务，结束自动移除通知） ── -->
         <service
             android:name=".BuildWatchService"
             android:exported="false"
+            android:foregroundServiceType="dataSync"
             android:stopWithTask="true" />
 
         <!-- ── FileProvider：为相机拍照提供安全的 content:// URI ── -->

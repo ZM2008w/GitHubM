@@ -31,6 +31,9 @@ object BuildNotification {
     private const val KEY_LAST_NOTIFIED = "last_notified"
     private const val CHANNEL_BASE = "githubm_build_result"
     private const val CHANNEL_NAME = "构建结果提示"
+    private const val WATCH_CHANNEL_ID = "githubm_build_watch"
+    private const val WATCH_CHANNEL_NAME = "构建监听"
+    const val WATCH_NOTIFICATION_ID = 3999
     const val DEFAULT_SOUND_LABEL = "系统默认通知音"
 
     private fun prefs(context: Context) =
@@ -60,6 +63,61 @@ object BuildNotification {
             nm.createNotificationChannel(channel)
         }
         return channelId
+    }
+
+    /** 构建进行中前台服务的低打扰监听通知渠道（无声、不振动、锁屏不显示内容）。 */
+    @Synchronized
+    fun ensureWatchChannel(context: Context): String {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (nm.getNotificationChannel(WATCH_CHANNEL_ID) == null) {
+            val channel = NotificationChannel(
+                WATCH_CHANNEL_ID,
+                WATCH_CHANNEL_NAME,
+                NotificationManager.IMPORTANCE_LOW,
+            ).apply {
+                setDescription("仅构建进行中显示，构建结束后自动消失")
+                setSound(null, null)
+                enableVibration(false)
+                setShowBadge(false)
+                setLockscreenVisibility(Notification.VISIBILITY_SECRET)
+            }
+            nm.createNotificationChannel(channel)
+        }
+        return WATCH_CHANNEL_ID
+    }
+
+    /** 构建进行中挂在通知栏的“正在监听构建结果”通知，完成后会被结果通知替换。 */
+    fun buildWatchNotification(
+        context: Context,
+        owner: String,
+        repo: String,
+        runId: Long,
+    ): Notification {
+        val channelId = ensureWatchChannel(context)
+        val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)
+            ?: Intent(context, MainActivity::class.java)
+        launchIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            4101,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val text = "$owner/$repo · 运行 #$runId"
+        return NotificationCompat.Builder(context, channelId)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle("正在监听构建结果")
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setSilent(true)
+            .setVisibility(Notification.VISIBILITY_SECRET)
+            .setContentIntent(pendingIntent)
+            .build()
     }
 
     /** 重建通知渠道：安卓 8+ 渠道创建后不能直接改声音，必须换新渠道 ID。 */

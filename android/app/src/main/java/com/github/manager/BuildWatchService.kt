@@ -1,10 +1,12 @@
 package com.github.manager
 
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -12,10 +14,10 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * 普通后台服务：构建进行中时轮询 GitHub Actions 状态。
+ * 构建期间的前台服务：轮询 GitHub Actions 状态。
  *
- * 刻意不使用前台服务，因此不会在通知栏挂常驻通知。
- * App 切到后台后，系统允许的情况下会继续跑一段时间；进程被系统杀掉或用户划掉 App 后不再提醒。
+ * 只在构建进行中挂一条安静的“正在监听构建结果”通知，构建完成/失败后自动移除并换成结果通知。
+ * 没有构建时不运行，也不挂任何通知；用户划掉 App 或强制停止后不再提醒。
  */
 class BuildWatchService : Service() {
     companion object {
@@ -39,6 +41,7 @@ class BuildWatchService : Service() {
     private var repo = ""
     private var runId = 0L
     private var token = ""
+    private var wakeLock: PowerManager.WakeLock? = null
 
     private val pollRunnable: Runnable = object : Runnable {
         override fun run() {
@@ -60,12 +63,16 @@ class BuildWatchService : Service() {
                         if (result != null) {
                             if (result.fatal) {
                                 stopWatching()
+                                stopForeground(STOP_FOREGROUND_REMOVE)
+                                releaseWakeLock()
                                 stopSelf()
                                 return@post
                             }
                             if (result.status == "completed") {
                                 val conclusion = result.conclusion ?: "unknown"
                                 stopWatching()
+                                stopForeground(STOP_FOREGROUND_REMOVE)
+                                releaseWakeLock()
                                 BuildNotification.postResult(
                                     applicationContext,
                                     id,
@@ -92,6 +99,8 @@ class BuildWatchService : Service() {
         when (intent?.action) {
             ACTION_STOP -> {
                 stopWatching()
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                releaseWakeLock()
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -101,6 +110,8 @@ class BuildWatchService : Service() {
                 val id = intent.getStringExtra("runId")?.toLongOrNull() ?: 0L
                 if (o.isBlank() || r.isBlank() || id <= 0L) {
                     stopWatching()
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    releaseWakeLock()
                     stopSelf()
                     return START_NOT_STICKY
                 }
@@ -110,6 +121,11 @@ class BuildWatchService : Service() {
                 repo = r
                 runId = id
                 token = newToken
+                startForeground(
+                    BuildNotification.WATCH_NOTIFICATION_ID,
+                    BuildNotification.buildWatchNotification(applicationContext, o, r, id),
+                )
+                acquireWakeLock()
                 if (!same) {
                     watching = true
                     handler.removeCallbacks(pollRunnable)
@@ -123,12 +139,16 @@ class BuildWatchService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         stopWatching()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        releaseWakeLock()
         stopSelf()
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
         stopWatching()
+        releaseWakeLock()
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         runCatching { executor.shutdownNow() }
         super.onDestroy()
     }
@@ -136,6 +156,25 @@ class BuildWatchService : Service() {
     private fun stopWatching() {
         watching = false
         handler.removeCallbacks(pollRunnable)
+    }
+
+    private fun acquireWakeLock() {
+        if (wakeLock?.isHeld == true) return
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        wakeLock = pm.newWakeLock(
+            PowerManager.PARTIAL_WAKE_LOCK,
+            "GitHubManager:BuildWatchWakeLock",
+        ).apply {
+            setReferenceCounted(false)
+            acquire(3 * 60 * 60 * 1000L) // 最长 3 小时
+        }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        }
+        wakeLock = null
     }
 
     private fun fetchRun(owner: String, repo: String, runId: Long, token: String): PollResult? {
